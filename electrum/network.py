@@ -536,6 +536,8 @@ class Network(Logger, NetworkRetryManager[ServerAddr]):
             await group.spawn(self._request_fee_estimates(interface))
 
     async def _request_fee_estimates(self, interface):
+        if constants.net.FLAT_FEERATE is not None:
+            return
         self.requested_fee_estimates()
         histogram = await interface.get_fee_histogram()
         self.mempool_fees.set_data(histogram)
@@ -728,6 +730,10 @@ class Network(Logger, NetworkRetryManager[ServerAddr]):
                 self.default_server = ServerAddr.from_str("localhost:1:s")
             else:
                 self.default_server = pick_random_server(allowed_protocols=self._allowed_protocols)
+                if self.default_server is None:
+                    # argentum fork: the hardcoded server list may be empty (chains/argentum/servers.json).
+                    self.logger.warning('no known servers; falling back to localhost:50002:s. Set one with --server.')
+                    self.default_server = ServerAddr.from_str("localhost:50002:s")
         assert isinstance(self.default_server, ServerAddr), f"invalid type for default_server: {self.default_server!r}"
 
     def _set_proxy(self, proxy: ProxySettings):

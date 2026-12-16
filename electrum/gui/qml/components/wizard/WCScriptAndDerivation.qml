@@ -74,12 +74,12 @@ WizardComponent {
                 derivationpathtext.text = "m/" + p[scripttype] + "'/0"
             else
                 derivationpathtext.text = "m/" + p[scripttype] + "'/"
-                + (Network.isTestNet ? 1 : 0) + "'/0'/"
+                + Network.bip44CoinType + "'/0'/"
                 + (scripttype == 'p2wsh' ? 2 : 1) + "'"
         } else {
             derivationpathtext.text =
                 "m/" + p[scripttypegroup.checkedButton.scripttype] + "'/"
-                + (Network.isTestNet ? 1 : 0) + "'/0'"
+                + Network.bip44CoinType + "'/0'"
         }
     }
 
@@ -111,6 +111,7 @@ WizardComponent {
                 Layout.fillWidth: true
                 ButtonGroup.group: scripttypegroup
                 property string scripttype: 'p2pkh'
+                checked: !isMultisig && !Network.isSegwitEnabled
                 text: qsTr('legacy (p2pkh)')
                 visible: !isMultisig
             }
@@ -119,15 +120,15 @@ WizardComponent {
                 ButtonGroup.group: scripttypegroup
                 property string scripttype: 'p2wpkh-p2sh'
                 text: qsTr('wrapped segwit (p2wpkh-p2sh)')
-                visible: !isMultisig
+                visible: !isMultisig && Network.isSegwitEnabled
             }
             ElRadioButton {
                 Layout.fillWidth: true
                 ButtonGroup.group: scripttypegroup
                 property string scripttype: 'p2wpkh'
-                checked: !isMultisig
+                checked: !isMultisig && Network.isSegwitEnabled
                 text: qsTr('native segwit (p2wpkh)')
-                visible: !isMultisig
+                visible: !isMultisig && Network.isSegwitEnabled
             }
 
             // multisig
@@ -138,14 +139,14 @@ WizardComponent {
                 text: qsTr('legacy multisig (p2sh)')
                 visible: isMultisig
                 enabled: !cosigner || wizard_data['script_type'] == 'p2sh'
-                checked: cosigner ? wizard_data['script_type'] == 'p2sh' : false
+                checked: cosigner ? wizard_data['script_type'] == 'p2sh' : isMultisig && !Network.isSegwitEnabled
             }
             ElRadioButton {
                 Layout.fillWidth: true
                 ButtonGroup.group: scripttypegroup
                 property string scripttype: 'p2wsh-p2sh'
                 text: qsTr('p2sh-segwit multisig (p2wsh-p2sh)')
-                visible: isMultisig
+                visible: isMultisig && Network.isSegwitEnabled
                 enabled: !cosigner || wizard_data['script_type'] == 'p2wsh-p2sh'
                 checked: cosigner ? wizard_data['script_type'] == 'p2wsh-p2sh' : false
             }
@@ -154,9 +155,9 @@ WizardComponent {
                 ButtonGroup.group: scripttypegroup
                 property string scripttype: 'p2wsh'
                 text: qsTr('native segwit multisig (p2wsh)')
-                visible: isMultisig
+                visible: isMultisig && Network.isSegwitEnabled
                 enabled: !cosigner || wizard_data['script_type'] == 'p2wsh'
-                checked: cosigner ? wizard_data['script_type'] == 'p2wsh' : isMultisig
+                checked: cosigner ? wizard_data['script_type'] == 'p2wsh' : isMultisig && Network.isSegwitEnabled
             }
 
             InfoTextArea {

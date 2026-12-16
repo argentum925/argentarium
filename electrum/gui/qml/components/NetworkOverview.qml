@@ -113,9 +113,11 @@ Pane {
                 Heading {
                     Layout.columnSpan: 2
                     text: qsTr('Mempool fees')
+                    visible: !Network.hasFlatFeerate
                 }
                 Item {
                     id: histogramRoot
+                    visible: !Network.hasFlatFeerate
                     Layout.columnSpan: 2
                     Layout.fillWidth: true
                     implicitHeight: histogramLayout.height

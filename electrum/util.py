@@ -100,11 +100,11 @@ def all_subclasses(cls) -> Set:
 ca_path = certifi.where()
 
 
-base_units = {'BTC':8, 'mBTC':5, 'bits':2, 'sat':0}
+base_units = {'ARG':8, 'mARG':5, 'bits':2, 'sat':0}
 base_units_inverse = inv_dict(base_units)
-base_units_list = ['BTC', 'mBTC', 'bits', 'sat']  # list(dict) does not guarantee order
+base_units_list = ['ARG', 'mARG', 'bits', 'sat']  # list(dict) does not guarantee order
 
-DECIMAL_POINT_DEFAULT = 5  # mBTC
+DECIMAL_POINT_DEFAULT = 8  # ARG
 
 
 class UnknownBaseUnit(Exception): pass
@@ -728,11 +728,11 @@ def user_dir():
     elif platform.is_android():
         return android_data_dir()
     elif os.name == 'posix':
-        return os.path.join(os.environ["HOME"], ".electrum")
+        return os.path.join(os.environ["HOME"], ".electrum-arg")
     elif "APPDATA" in os.environ:
-        return os.path.join(os.environ["APPDATA"], "Electrum")
+        return os.path.join(os.environ["APPDATA"], "Electrum-ARG")
     elif "LOCALAPPDATA" in os.environ:
-        return os.path.join(os.environ["LOCALAPPDATA"], "Electrum")
+        return os.path.join(os.environ["LOCALAPPDATA"], "Electrum-ARG")
     else:
         #raise Exception("No home directory found in environment variables.")
         return
@@ -842,7 +842,7 @@ def format_satoshis_plain(
 
 # Check that Decimal precision is sufficient.
 # We need at the very least ~20, as we deal with msat amounts, and
-# log10(21_000_000 * 10**8 * 1000) ~= 18.3
+# log10(47_000_000 * 10**8 * 1000) ~= 18.7
 # decimal.DefaultContext.prec == 28 by default, but it is mutable.
 # We enforce that we have at least that available.
 assert decimal.getcontext().prec >= 28, f"PyDecimal precision too low: {decimal.getcontext().prec}"
@@ -1093,14 +1093,16 @@ def block_explorer_info():
         return testnet4_block_explorers
     elif constants.net.NET_NAME == "signet":
         return signet_block_explorers
-    return mainnet_block_explorers
+    elif constants.net.NET_NAME == "mainnet":
+        return mainnet_block_explorers
+    return {}  # none known. The user can set one (BLOCK_EXPLORER_CUSTOM).
 
 
 def block_explorer(config: 'SimpleConfig') -> Optional[str]:
     """Returns name of selected block explorer,
-    or None if a custom one (not among hardcoded ones) is configured.
+    or None if a custom one (not among hardcoded ones) is configured, or if none is known for the network.
     """
-    if config.BLOCK_EXPLORER_CUSTOM is not None:
+    if config.BLOCK_EXPLORER_CUSTOM is not None or not block_explorer_info():
         return None
     be_key = config.BLOCK_EXPLORER
     be_tuple = block_explorer_info().get(be_key)

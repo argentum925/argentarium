@@ -16,7 +16,7 @@ from electrum.storage import WalletStorage, StorageEncryptionVersion, StorageRea
 from electrum.util import UserFacingException
 from electrum.wallet_db import WalletDB
 from electrum.bip32 import normalize_bip32_derivation, xpub_type
-from electrum import keystore, mnemonic, bitcoin
+from electrum import keystore, mnemonic, bitcoin, constants
 from electrum.mnemonic import is_any_2fa_seed_type, can_seed_have_passphrase
 from electrum.util import multisig_type
 
@@ -537,7 +537,7 @@ class NewWalletWizard(KeystoreWizard):
         }.get(t)
 
     def supports_2fa(self) -> bool:
-        return True
+        return constants.net.SEGWIT_ENABLED
 
     def wants_2fa(self, wizard_data: dict) -> bool:
         # True if the user entered a 2fa seed while restoring a wallet of type 'standard'

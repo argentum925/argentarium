@@ -10,7 +10,7 @@ from PyQt6.QtGui import QPen, QPainter, QPalette, QPixmap
 from PyQt6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QWidget,
                              QFileDialog, QSlider, QGridLayout, QDialog, QApplication)
 
-from electrum import platform
+from electrum import platform, constants
 from electrum.bip32 import is_bip32_derivation, BIP32Node, normalize_bip32_derivation, xpub_type
 from electrum.daemon import Daemon
 from electrum.i18n import _
@@ -398,6 +398,8 @@ class WCWalletType(WalletWizardComponent):
             ChoiceItem(key='imported', label=_('Import Bitcoin addresses or private keys')),
         ]
         choices = [c for c in wallet_kinds if c.key in wallet_types]
+        if not constants.net.SEGWIT_ENABLED:
+            choices = [c for c in choices if c.key != '2fa']
 
         self.choice_w = ChoiceWidget(message=message, choices=choices, default_key='standard')
         self.layout().addWidget(self.choice_w)
@@ -417,8 +419,9 @@ class WCKeystoreType(WalletWizardComponent):
             ChoiceItem(key='createseed', label=_('Create a new seed')),
             ChoiceItem(key='haveseed', label=_('I already have a seed')),
             ChoiceItem(key='masterkey', label=_('Use a master key')),
-            ChoiceItem(key='hardware', label=_('Use a hardware device')),
         ]
+        if constants.net.HARDWARE_WALLETS_ENABLED:
+            choices.append(ChoiceItem(key='hardware', label=_('Use a hardware device')))
         self.choice_w = ChoiceWidget(message=message, choices=choices)
         self.layout().addWidget(self.choice_w)
         self.layout().addStretch(1)
@@ -434,8 +437,9 @@ class WCExtendKeystore(WalletWizardComponent):
         message = _('What type of signing method do you want to add?')
         choices = [
             ChoiceItem(key='haveseed', label=_('Enter seed')),
-            ChoiceItem(key='hardware', label=_('Use a hardware device')),
         ]
+        if constants.net.HARDWARE_WALLETS_ENABLED:
+            choices.append(ChoiceItem(key='hardware', label=_('Use a hardware device')))
         self.choice_w = ChoiceWidget(message=message, choices=choices)
         self.layout().addWidget(self.choice_w)
         self.layout().addStretch(1)
@@ -449,7 +453,7 @@ class WCCreateSeed(WalletWizardComponent):
     def __init__(self, parent, wizard):
         WalletWizardComponent.__init__(self, parent, wizard, title=_('Wallet Seed'))
         self._busy = True
-        self.seed_type = 'standard' if self.wizard.config.WIZARD_DONT_CREATE_SEGWIT else 'segwit'
+        self.seed_type = 'segwit' if constants.net.SEGWIT_ENABLED and not self.wizard.config.WIZARD_DONT_CREATE_SEGWIT else 'standard'
         self.seed_widget = None
         self.seed = None
 
@@ -705,6 +709,10 @@ class WCScriptAndDerivation(WalletWizardComponent, Logger):
                            extra_data=bip44_derivation(0, bip43_purpose=84)),
             ]
 
+        if not constants.net.SEGWIT_ENABLED:
+            choices = [c for c in choices if c.key == 'standard']
+            default_choice = 'standard'
+
         if self.wizard_data['wallet_type'] == 'standard' and not self.wizard_data['keystore_type'] == 'hardware':
             button = QPushButton(_("Detect Existing Accounts"))
 
@@ -780,8 +788,9 @@ class WCCosignerKeystore(WalletWizardComponent):
         choices = [
             ChoiceItem(key='masterkey', label=_('Enter cosigner key')),
             ChoiceItem(key='haveseed', label=_('Enter cosigner seed')),
-            ChoiceItem(key='hardware', label=_('Cosign with hardware device')),
         ]
+        if constants.net.HARDWARE_WALLETS_ENABLED:
+            choices.append(ChoiceItem(key='hardware', label=_('Cosign with hardware device')))
 
         self.choice_w = ChoiceWidget(message=message, choices=choices)
         self.layout().addWidget(self.choice_w)

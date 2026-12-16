@@ -6,7 +6,6 @@ from electrum.logging import get_logger
 from electrum import constants
 from electrum.network import ProxySettings
 from electrum.interface import ServerAddr
-from electrum.fee_policy import FEERATE_DEFAULT_RELAY
 from electrum.util import event_listener
 
 from electrum.gui.common_qt.util import QtEventListener
@@ -143,8 +142,8 @@ class QENetwork(QObject, QtEventListener):
         self._fee_histogram = {
             'histogram': capped_histogram,
             'total': bytes_current,
-            'min_fee': capped_histogram[-1][0] if capped_histogram else FEERATE_DEFAULT_RELAY/1000,
-            'max_fee': capped_histogram[0][0] if capped_histogram else FEERATE_DEFAULT_RELAY/1000
+            'min_fee': capped_histogram[-1][0] if capped_histogram else constants.net.FEERATE_DEFAULT_RELAY/1000,
+            'max_fee': capped_histogram[0][0] if capped_histogram else constants.net.FEERATE_DEFAULT_RELAY/1000
         }
         self.feeHistogramUpdated.emit()
 
@@ -260,6 +259,18 @@ class QENetwork(QObject, QtEventListener):
     @pyqtProperty(bool, notify=dataChanged)
     def isTestNet(self):
         return constants.net.TESTNET
+
+    @pyqtProperty(bool, constant=True)
+    def hasFlatFeerate(self):
+        return constants.net.FLAT_FEERATE is not None
+
+    @pyqtProperty(int, constant=True)
+    def bip44CoinType(self):
+        return constants.net.BIP44_COIN_TYPE
+
+    @pyqtProperty(bool, constant=True)
+    def isSegwitEnabled(self):
+        return constants.net.SEGWIT_ENABLED
 
     @pyqtProperty(str, notify=dataChanged)
     def networkName(self):

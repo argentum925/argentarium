@@ -12,7 +12,7 @@ import random
 
 import electrum_ecc as ecc
 
-from .bitcoin import hash160_to_b58_address, b58_address_to_hash160, TOTAL_COIN_SUPPLY_LIMIT_IN_BTC
+from .bitcoin import hash160_to_b58_address, b58_address_to_hash160
 from .segwit_addr import bech32_encode, bech32_decode, CHARSET, CHARSET_INVERSE, convertbits, INVALID_BECH32
 from . import segwit_addr
 from . import constants
@@ -309,7 +309,7 @@ class BOLT11Addr:
         if isinstance(value, int):
             value = Decimal(value)
         assert isinstance(value, Decimal)
-        if value.is_nan() or not (0 < value <= TOTAL_COIN_SUPPLY_LIMIT_IN_BTC):
+        if value.is_nan() or not (0 < value <= constants.net.COIN_LIMIT):
             raise BOLT11InvoiceException(f"amount is out-of-bounds: {value!r} BTC")
         if value * 10**12 % 10:
             # max resolution is millisatoshi

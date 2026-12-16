@@ -48,7 +48,7 @@ from .version import ELECTRUM_VERSION
 from .i18n import _
 from .util import (profiler, DaemonThread, UserCancelled, ThreadJob, UserFacingException, ChoiceItem,
                    make_dir, make_aiohttp_session, make_object_immutable)
-from . import bip32, plugins, crandom, platform
+from . import bip32, plugins, crandom, platform, constants
 from .simple_config import SimpleConfig
 from .logging import get_logger, Logger
 from .crypto import sha256
@@ -185,6 +185,8 @@ class Plugins(DaemonThread):
             if loader.__class__.__qualname__ == "PyiFrozenImporter":
                 continue
             module_path = os.path.join(pkg_path, name)
+            if not external and name in constants.net.REFUSED_PLUGINS:
+                continue
             if self.cmd_only and not self.config.get(f'plugins.{name}.enabled') is True:
                 continue
             try:

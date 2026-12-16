@@ -66,7 +66,7 @@ from .keystore import (
     load_keystore, Hardware_KeyStore, KeyStore, KeyStoreWithMPK, AddressIndexGeneric, CannotDerivePubkey
 )
 from .simple_config import SimpleConfig
-from .fee_policy import FeePolicy, FixedFeePolicy, FEE_RATIO_HIGH_WARNING, FEERATE_WARNING_HIGH_FEE
+from .fee_policy import FeePolicy, FixedFeePolicy, FEE_RATIO_HIGH_WARNING
 from .stored_dict import StorageEncryptionVersion
 from .storage import  WalletStorage
 from .wallet_db import WalletDB
@@ -2101,11 +2101,12 @@ class Abstract_Wallet(ABC, Logger, EventListener):
             if weight:
                 i_max_sum += weight
                 i_max.append((weight, i))
+        assert base_tx is None or constants.net.RBF_ENABLED, "cannot replace a tx on this network"
         assert not num_pairs or not (BIP69_sort or merge_duplicate_outputs or i_max), "would misalign the pairs"
 
         for txin in coins:
             self.add_input_info(txin)
-            nSequence = 0xffffffff - (2 if rbf else 1)
+            nSequence = 0xffffffff - (2 if rbf and constants.net.RBF_ENABLED else 1)
             txin.nsequence = nSequence
 
         fee_estimator = partial(fee_policy.estimate_fee, network=self.network)
@@ -2656,6 +2657,8 @@ class Abstract_Wallet(ABC, Logger, EventListener):
         return True
 
     def can_rbf_tx(self, tx: Transaction, *, is_dscancel: bool = False) -> bool:
+        if not constants.net.RBF_ENABLED:
+            return False
         # do not mutate LN funding txs, as that would change their txid
         if not is_dscancel and self.is_lightning_funding_tx(tx.txid()):
             return False
@@ -3652,7 +3655,7 @@ class Abstract_Wallet(ABC, Logger, EventListener):
                 _("({}% of amount)").format(f'{fee_ratio*100:.2f}')
             ])
             short_warning = _("high fee ratio") + "!"
-        elif feerate > FEERATE_WARNING_HIGH_FEE / 1000:
+        elif feerate > constants.net.FEERATE_WARNING_HIGH_FEE / 1000:
             long_warning = ' '.join([
                 _("The fee for this transaction seems unusually high."),
                 _("(feerate: {})").format(self.config.format_fee_rate(1000 * feerate))

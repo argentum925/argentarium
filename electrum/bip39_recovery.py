@@ -5,7 +5,7 @@
 from typing import TYPE_CHECKING, Optional
 import itertools
 
-from . import bitcoin
+from . import bitcoin, constants
 from .constants import BIP39_WALLET_FORMATS
 from .bip32 import BIP32_PRIME, BIP32Node
 from .bip32 import convert_bip32_strpath_to_intpath as bip32_str_to_ints
@@ -22,6 +22,8 @@ async def account_discovery(network: Optional['Network'], get_account_xpub):
     async with OldTaskGroup() as group:
         account_scan_tasks = []
         for wallet_format in BIP39_WALLET_FORMATS:
+            if bitcoin.is_segwit_script_type(wallet_format["script_type"]) and not constants.net.SEGWIT_ENABLED:
+                continue
             account_scan = scan_for_active_accounts(network, get_account_xpub, wallet_format)
             account_scan_tasks.append(await group.spawn(account_scan))
     active_accounts = []
@@ -33,6 +35,8 @@ async def account_discovery(network: Optional['Network'], get_account_xpub):
 async def scan_for_active_accounts(network: 'Network', get_account_xpub, wallet_format):
     active_accounts = []
     account_path = bip32_str_to_ints(wallet_format["derivation_path"])
+    if account_path[1:2] == [BIP32_PRIME]:  # the list has Bitcoin's coin type (0')
+        account_path[1] = constants.net.BIP44_COIN_TYPE + BIP32_PRIME
     while True:
         account_xpub = get_account_xpub(account_path)
         account_node = BIP32Node.from_xkey(account_xpub)

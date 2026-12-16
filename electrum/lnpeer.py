@@ -54,7 +54,7 @@ from .lnmsg import encode_msg, decode_msg, UnknownOptionalMsgType, FailedToParse
 from .interface import GracefulDisconnect
 from .invoices import PR_PAID
 from .fee_policy import (
-    FEE_LN_ETA_TARGET, FEERATE_PER_KW_MIN_RELAY_LIGHTNING, FEERATE_MAX_DYNAMIC, FEE_LN_MINIMUM_ETA_TARGET, FEERATE_DEFAULT_RELAY,
+    FEE_LN_ETA_TARGET, FEERATE_PER_KW_MIN_RELAY_LIGHTNING, FEE_LN_MINIMUM_ETA_TARGET,
 )
 from .channel_db import FLAG_DIRECTION
 
@@ -2670,12 +2670,12 @@ class Peer(Logger, EventListener):
                 fee_rate_per_kb = 4 * feerate_per_kw
             our_fee = fee_rate_per_kb * closing_tx.estimated_size() // 1000
         # max value
-        max_fee = min(our_fee * 2, FEERATE_MAX_DYNAMIC * closing_tx.estimated_size() // 1000)
+        max_fee = min(our_fee * 2, constants.net.FEERATE_MAX_DYNAMIC * closing_tx.estimated_size() // 1000)
         # make sure fee is payable by initiator
         affordable = chan.balance(LOCAL if is_initiator else REMOTE) // 1000
         max_fee = min(max_fee, affordable)
         # min value. We aim at a fee between next block inclusion and some lower value.
-        fee_rate_per_kb = self.network.fee_estimates.eta_target_to_fee(FEE_LN_MINIMUM_ETA_TARGET) or FEERATE_DEFAULT_RELAY
+        fee_rate_per_kb = self.network.fee_estimates.eta_target_to_fee(FEE_LN_MINIMUM_ETA_TARGET) or constants.net.FEERATE_DEFAULT_RELAY
         superlow_min_fee = fee_rate_per_kb * closing_tx.estimated_size() // 1000
         if is_initiator:
             min_fee = our_fee // 2

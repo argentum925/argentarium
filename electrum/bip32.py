@@ -101,6 +101,14 @@ def _CKD_pub(parent_pubkey: bytes, parent_chaincode: bytes, child_index: bytes) 
     return child_pubkey, child_chaincode
 
 
+def _check_xtype_supported(xtype: str, *, net=None) -> None:
+    """Refuse SegWit key types on chains without SegWit (e.g. argentum)."""
+    if net is None:
+        net = constants.net
+    if xtype != 'standard' and not net.SEGWIT_ENABLED:
+        raise ValueError(f"script type {xtype!r} needs SegWit, which this chain does not support")
+
+
 def xprv_header(xtype: str, *, net=None) -> bytes:
     if net is None:
         net = constants.net
@@ -154,6 +162,7 @@ class BIP32Node(NamedTuple):
         xtype = headers_inv[header]
         if not allow_custom_headers and xtype != "standard":
             raise ValueError(f"only standard xpub/xprv allowed. found custom xtype={xtype}")
+        _check_xtype_supported(xtype, net=net)
         if depth == 0 and (child_number != bytes(4) or fingerprint != bytes(4)):
             raise BitcoinException('Invalid extended key: a depth-0 (master) key must have '
                                    'zero child number and zero parent fingerprint')
@@ -173,6 +182,7 @@ class BIP32Node(NamedTuple):
 
     @classmethod
     def from_rootseed(cls, seed: bytes, *, xtype: str) -> 'BIP32Node':
+        _check_xtype_supported(xtype)
         I = hmac_oneshot(b"Bitcoin seed", seed, hashlib.sha512)
         master_k = I[0:32]
         master_c = I[32:]

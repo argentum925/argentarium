@@ -139,8 +139,8 @@ app = BUNDLE(
         'NSSupportsAutomaticGraphicsSwitching': 'True',
         'CFBundleURLTypes':
             [{
-                'CFBundleURLName': 'bitcoin',
-                'CFBundleURLSchemes': ['bitcoin', 'lightning', 'lnurlp', 'lnurlw', ],
+                'CFBundleURLName': 'argentum',
+                'CFBundleURLSchemes': ['argentum', 'lightning', 'lnurlp', 'lnurlw', ],
             }],
         'LSMinimumSystemVersion': '12',
         'NSCameraUsageDescription': 'Electrum would like to access the camera to scan for QR codes',

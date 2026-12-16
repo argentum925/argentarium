@@ -17,7 +17,7 @@ Item {
     property string feeRateLabel: qsTr('Fee rate')
 
     property bool showTxInfo: true
-    property bool showPicker: true
+    property bool showPicker: !Network.hasFlatFeerate
     property bool allowPickerAbsFees: true
     property bool allowPickerFeeRates: true
 

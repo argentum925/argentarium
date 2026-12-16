@@ -4,13 +4,13 @@ import re
 from decimal import Decimal
 from typing import Optional
 
-from . import bitcoin
+from . import bitcoin, constants
 from .util import format_satoshis_plain
-from .bitcoin import COIN, TOTAL_COIN_SUPPLY_LIMIT_IN_BTC
+from .bitcoin import COIN
 from .bolt11 import decode_bolt11_invoice, BOLT11InvoiceException
 
 # note: when checking against these, use .lower() to support case-insensitivity
-BITCOIN_BIP21_URI_SCHEME = 'bitcoin'
+# The scheme for on-chain payments differs per network: constants.net.BIP21_URI_SCHEME
 LIGHTNING_URI_SCHEME = 'lightning'
 
 # note: URI scheme handler registrations are duplicated all over the codebase:
@@ -46,7 +46,7 @@ def parse_bip21_URI(uri: str) -> dict:
     except ValueError as e:
         raise InvalidBitcoinURI("failed to parse uri") from e
 
-    if u.scheme.lower() != BITCOIN_BIP21_URI_SCHEME:
+    if u.scheme.lower() != constants.net.BIP21_URI_SCHEME:
         raise InvalidBitcoinURI("Not a bitcoin URI")
     address = u.path
 
@@ -78,7 +78,7 @@ def parse_bip21_URI(uri: str) -> dict:
                 amount = Decimal(m.group(1)) * pow(Decimal(10), k)
             else:
                 amount = Decimal(am) * COIN
-            if amount > TOTAL_COIN_SUPPLY_LIMIT_IN_BTC * COIN or amount <= 0:
+            if amount > constants.net.COIN_LIMIT * COIN or amount <= 0:
                 raise InvalidBitcoinURI(f"amount is out-of-bounds: {amount!r} BTC")
             out['amount'] = int(amount)
         except Exception as e:
@@ -143,7 +143,7 @@ def create_bip21_uri(addr, amount_sat: Optional[int], message: Optional[str],
         v = urllib.parse.quote(v)
         query.append(f"{k}={v}")
     p = urllib.parse.ParseResult(
-        scheme=BITCOIN_BIP21_URI_SCHEME,
+        scheme=constants.net.BIP21_URI_SCHEME,
         netloc='',
         path=addr,
         params='',

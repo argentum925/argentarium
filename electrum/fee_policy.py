@@ -17,18 +17,12 @@ if TYPE_CHECKING:
 FEE_ETA_TARGETS = [1008, 144, 25, 10, 5, 2, 1]
 FEE_DEPTH_TARGETS = [10_000_000, 5_000_000, 2_000_000, 1_000_000,
                      800_000, 600_000, 400_000, 250_000, 100_000]
-FEERATE_STATIC_VALUES = [1000, 2000, 5000, 10000, 20000, 30000,
-                         50000, 70000, 100000, 150000, 200000, 300000]
 
-# satoshi per kbyte
-FEERATE_MAX_DYNAMIC = 1500000
-FEERATE_WARNING_HIGH_FEE = 600000
-FEERATE_FALLBACK_STATIC_FEE = 150000
-FEERATE_REGTEST_STATIC_FEE = FEERATE_FALLBACK_STATIC_FEE  # hardcoded fee used on regtest
+# satoshi per kbyte. The other limits differ per network: see FEERATE_* in constants.AbstractNet.
 FEERATE_MIN_RELAY = 100
-FEERATE_DEFAULT_RELAY = 1000  # conservative "min relay fee"
-FEERATE_MAX_RELAY = 50000
-assert FEERATE_MIN_RELAY <= FEERATE_DEFAULT_RELAY <= FEERATE_MAX_RELAY
+for _net in constants.NETS_LIST:
+    assert FEERATE_MIN_RELAY <= _net.FEERATE_DEFAULT_RELAY <= _net.FEERATE_MAX_RELAY
+    assert _net.FEERATE_DEFAULT_RELAY <= min(_net.FEERATE_STATIC_VALUES)
 
 # warn user if fee/amount for on-chain tx is higher than this
 FEE_RATIO_HIGH_WARNING = 0.05
@@ -41,7 +35,7 @@ FEE_LN_MINIMUM_ETA_TARGET = 1008
 
 # The min feerate_per_kw that can be used in lightning so that
 # the resulting onchain tx pays the min relay fee.
-# This would be FEERATE_DEFAULT_RELAY / 4 if not for rounding errors,
+# This would be BitcoinMainnet.FEERATE_DEFAULT_RELAY / 4 if not for rounding errors,
 # see https://github.com/ElementsProject/lightning/commit/2e687b9b352c9092b5e8bd4a688916ac50b44af0
 FEERATE_PER_KW_MIN_RELAY_LIGHTNING = 253
 
@@ -60,6 +54,8 @@ class FeeMethod(IntEnum):
 
     @classmethod
     def slider_values(cls):
+        if constants.net.FLAT_FEERATE is not None:
+            return [FeeMethod.FEERATE]
         return [FeeMethod.FEERATE, FeeMethod.ETA, FeeMethod.MEMPOOL]
 
     def name_for_GUI(self):
@@ -93,6 +89,8 @@ class FeePolicy(Logger):
             self.logger.warning(f"Could not parse fee policy descriptor '{descriptor}'. Falling back to 'eta:2'")
             self.method = FeeMethod.ETA
             self.value = 2
+        if constants.net.FLAT_FEERATE is not None and self.use_dynamic_estimates:
+            self.set_method(FeeMethod.FEERATE)
 
     def __repr__(self):
         return self.get_descriptor()
@@ -102,6 +100,10 @@ class FeePolicy(Logger):
 
     def set_method(self, method: FeeMethod):
         assert isinstance(method, FeeMethod)
+        if constants.net.FLAT_FEERATE is not None and method != FeeMethod.FIXED:
+            self.method = FeeMethod.FEERATE
+            self.value = constants.net.FLAT_FEERATE
+            return
         self.method = method
         # default values
         if self.method == FeeMethod.MEMPOOL:
@@ -119,7 +121,7 @@ class FeePolicy(Logger):
         elif self.method == FeeMethod.ETA:
             return FEE_ETA_TARGETS
         elif self.method == FeeMethod.FEERATE:
-            return FEERATE_STATIC_VALUES
+            return constants.net.FEERATE_STATIC_VALUES
         else:
             raise Exception('')
 
@@ -261,7 +263,7 @@ class FeePolicy(Logger):
         fee_per_kb = self.fee_per_kb(network)
         if fee_per_kb is None and self.use_dynamic_estimates:
             if allow_fallback_to_static_rates:
-                fee_per_kb = FEERATE_FALLBACK_STATIC_FEE
+                fee_per_kb = constants.net.FEERATE_FALLBACK_STATIC_FEE
             else:
                 raise NoDynamicFeeEstimates()
 
@@ -298,10 +300,10 @@ def impose_hard_limits_on_fee(func):
         fee = func(self, *args, **kwargs)
         if fee is None:
             return fee
-        fee = min(FEERATE_MAX_DYNAMIC, fee)
+        fee = min(constants.net.FEERATE_MAX_DYNAMIC, fee)
         # Clamp dynamic feerates with conservative min relay fee,
         # to ensure txs propagate well:
-        fee = max(FEERATE_DEFAULT_RELAY, fee)
+        fee = max(constants.net.FEERATE_DEFAULT_RELAY, fee)
         return fee
     return get_fee_within_limits
 
@@ -361,7 +363,7 @@ class FeeHistogram:
 
     def get_capped_data(self):
         """ used by QML """
-        data = self._data or [[FEERATE_DEFAULT_RELAY/1000, 1]]
+        data = self._data or [[constants.net.FEERATE_DEFAULT_RELAY/1000, 1]]
         # cap the histogram to a limited number of megabytes
         bytes_limit = 10*1000*1000
         bytes_current = 0
@@ -446,5 +448,5 @@ class FeeTimeEstimates:
                 fee = int(fee)
         # fallback for regtest
         if fee is None and constants.net is constants.BitcoinRegtest:
-            return FEERATE_REGTEST_STATIC_FEE
+            return constants.net.FEERATE_FALLBACK_STATIC_FEE
         return fee

@@ -26,7 +26,7 @@ import asyncio
 import dns
 from dns.exception import DNSException
 
-from . import bitcoin
+from . import bitcoin, constants
 from . import dnssec
 from .util import read_json_file, write_json_file, to_string, is_valid_email
 from .logging import Logger, get_logger
@@ -148,7 +148,7 @@ class Contacts(dict, Logger):
         if not validated:  # enforce DNSSEC validation. without it, DNS is completely insecure
             _logger.info(f"DNSSEC validation failed for {url=!r}, or maybe dependencies are missing and could not even try.")
             return None
-        prefix = 'btc'
+        prefix = constants.net.OPENALIAS_PREFIX
         for record in records:
             if record.rdtype != dns.rdatatype.TXT:
                 continue

@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 from enum import IntEnum
 from typing import NamedTuple, Optional, Callable, List, TYPE_CHECKING, Tuple, Union
 
-from . import bitcoin
+from . import bitcoin, constants
 from .contacts import AliasNotFoundException
 from .i18n import _
 from .invoices import Invoice
@@ -21,7 +21,7 @@ from .lnurl import (decode_lnurl, request_lnurl, callback_lnurl, LNURLError,
 from .bitcoin import opcodes, construct_script
 from .bolt11 import BOLT11InvoiceException
 from .lnutil import IncompatibleOrInsaneFeatures
-from .bip21 import parse_bip21_URI, InvalidBitcoinURI, LIGHTNING_URI_SCHEME, BITCOIN_BIP21_URI_SCHEME
+from .bip21 import parse_bip21_URI, InvalidBitcoinURI, LIGHTNING_URI_SCHEME
 from .segwit_addr import bech32_decode
 
 if TYPE_CHECKING:
@@ -273,7 +273,7 @@ class PaymentIdentifier(Logger):
             self._type = PaymentIdentifierType.LNURL
             self.lnurl = lnurl_url
             self.set_state(PaymentIdentifierState.NEED_RESOLVE)
-        elif text.lower().startswith(BITCOIN_BIP21_URI_SCHEME + ':'):
+        elif text.lower().startswith(constants.net.BIP21_URI_SCHEME + ':'):
             try:
                 out = parse_bip21_URI(text)
             except InvalidBitcoinURI as e:

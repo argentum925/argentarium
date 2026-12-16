@@ -12,6 +12,9 @@ import electrum
 import electrum.logging
 from electrum import constants
 from electrum import util
+
+# argentum fork: the upstream suite is written against Bitcoin mainnet vectors.
+constants.BitcoinMainnet.set_as_network()
 from electrum.util import OldTaskGroup
 from electrum.logging import Logger
 from electrum.wallet import restore_wallet_from_text
@@ -57,6 +60,9 @@ class ElectrumTestCase(unittest.IsolatedAsyncioTestCase, Logger):
             constants.BitcoinRegtest.set_as_network()
         elif cls.TESTNET:
             constants.BitcoinTestnet.set_as_network()
+        else:
+            # argentum fork: the upstream suite uses Bitcoin mainnet vectors.
+            constants.BitcoinMainnet.set_as_network()
 
     @classmethod
     def tearDownClass(cls):

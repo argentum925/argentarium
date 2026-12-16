@@ -12,12 +12,13 @@ WizardComponent {
         // sets the first radio button or the last selected one when going back
         wizard_data['wallet_type'] = wallettypegroup.checkedButton.wallettype
         delete wizard_data['seed_type']
+        var seedtype = Network.isSegwitEnabled ? 'segwit' : 'standard'
         if (wizard_data['wallet_type'] == 'standard')
-            wizard_data['seed_type'] = 'segwit'
+            wizard_data['seed_type'] = seedtype
         else if (wizard_data['wallet_type'] == '2fa')
             wizard_data['seed_type'] = '2fa_segwit'
         else if (wizard_data['wallet_type'] == 'multisig')
-            wizard_data['seed_type'] = 'segwit'
+            wizard_data['seed_type'] = seedtype
     }
 
     ButtonGroup {
@@ -43,6 +44,7 @@ WizardComponent {
             Layout.fillWidth: true
             ButtonGroup.group: wallettypegroup
             property string wallettype: '2fa'
+            visible: Network.isSegwitEnabled
             text: qsTr('Wallet with two-factor authentication')
         }
         ElRadioButton {

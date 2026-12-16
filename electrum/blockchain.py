@@ -38,6 +38,10 @@ if TYPE_CHECKING:
 
 
 HEADER_SIZE = 80  # bytes
+EQUIHASH_HEADER_SIZE = 241  # bytes, see argentum src/primitives/pureheader.h
+EQUIHASH_SOLUTION_SIZE = 100  # bytes
+ALGO_VERSION_BITS = 7 << 9  # all three set: Equihash
+AUXPOW_VERSION_BIT = 1 << 8
 CHUNK_SIZE = 2016  # num headers in a difficulty retarget period
 
 # see https://github.com/bitcoin/bitcoin/blob/feedb9c84e72e4fff489810a2bbeec09bcda5763/src/chainparams.cpp#L76
@@ -52,7 +56,36 @@ class InvalidHeader(Exception):
     pass
 
 
+def get_header_size(version: int, height: int) -> int:
+    """Size of a header without merge-mining data. The block hash is over all of it."""
+    start_height = constants.net.EQUIHASH_START_HEIGHT
+    if start_height is not None and height >= start_height and version & ALGO_VERSION_BITS == ALGO_VERSION_BITS:
+        return EQUIHASH_HEADER_SIZE
+    return HEADER_SIZE
+
+
+def pad_header(raw_header: bytes) -> bytes:
+    """Fill a header up to the fixed size that it has in the headers file."""
+    return raw_header.ljust(constants.net.HEADER_RECORD_SIZE, b'\x00')
+
+
+def unpad_header(record: bytes, height: int) -> bytes:
+    return record[:get_header_size(int.from_bytes(record[0:4], byteorder='little'), height)]
+
+
 def serialize_header(header_dict: dict) -> bytes:
+    if equihash := header_dict.get('equihash'):
+        return (
+            int.to_bytes(header_dict['version'], length=4, byteorder="little", signed=False)
+            + bfh(header_dict['prev_block_hash'])[::-1]
+            + bfh(header_dict['merkle_root'])[::-1]
+            + int.to_bytes(int(header_dict['block_height']), length=4, byteorder="little", signed=False)
+            + bytes(28)  # reserved
+            + int.to_bytes(int(header_dict['timestamp']), length=4, byteorder="little", signed=False)
+            + int.to_bytes(int(header_dict['bits']), length=4, byteorder="little", signed=False)
+            + int.to_bytes(int(header_dict['nonce']), length=32, byteorder="little", signed=False)
+            + bytes([EQUIHASH_SOLUTION_SIZE])
+            + bfh(equihash['solution']))
     s = (
         int.to_bytes(header_dict['version'], length=4, byteorder="little", signed=False)
         + bfh(header_dict['prev_block_hash'])[::-1]
@@ -66,15 +99,38 @@ def serialize_header(header_dict: dict) -> bytes:
 def deserialize_header(s: bytes, height: int) -> dict:
     if not s:
         raise InvalidHeader('Invalid header: {}'.format(s))
-    if len(s) != HEADER_SIZE:
+    version = int.from_bytes(s[0:4], byteorder='little')
+    if len(s) != get_header_size(version, height):
         raise InvalidHeader('Invalid header length: {}'.format(len(s)))
+    if len(s) == EQUIHASH_HEADER_SIZE:
+        return _deserialize_equihash_header(s, height)
     h = {}
-    h['version'] = int.from_bytes(s[0:4], byteorder='little')
+    h['version'] = version
     h['prev_block_hash'] = hash_encode(s[4:36])
     h['merkle_root'] = hash_encode(s[36:68])
     h['timestamp'] = int.from_bytes(s[68:72], byteorder='little')
     h['bits'] = int.from_bytes(s[72:76], byteorder='little')
     h['nonce'] = int.from_bytes(s[76:80], byteorder='little')
+    h['block_height'] = height
+    return h
+
+
+def _deserialize_equihash_header(s: bytes, height: int) -> dict:
+    h = {}
+    h['version'] = int.from_bytes(s[0:4], byteorder='little')
+    h['prev_block_hash'] = hash_encode(s[4:36])
+    h['merkle_root'] = hash_encode(s[36:68])
+    # s[68:72] is the block's own height, s[72:100] is reserved: consensus fixes both
+    if int.from_bytes(s[68:72], byteorder='little') != height or s[72:100] != bytes(28):
+        raise InvalidHeader('Equihash header with a wrong height or reserved field')
+    h['timestamp'] = int.from_bytes(s[100:104], byteorder='little')
+    h['bits'] = int.from_bytes(s[104:108], byteorder='little')
+    h['nonce'] = int.from_bytes(s[108:140], byteorder='little')
+    if s[140] != EQUIHASH_SOLUTION_SIZE:
+        raise InvalidHeader('Equihash header with a wrong solution size')
+    if h['version'] & AUXPOW_VERSION_BIT:
+        raise InvalidHeader('Equihash header that claims to be merge-mined')
+    h['equihash'] = {'solution': s[141:241].hex()}
     h['block_height'] = height
     return h
 
@@ -192,7 +248,7 @@ class BlockchainManager(Logger):
     def _init_headers_file_for_best_chain(self):
         b = self.get_best_chain()
         filename = b.path()
-        length = HEADER_SIZE * len(constants.net.CHECKPOINTS) * CHUNK_SIZE
+        length = constants.net.HEADER_RECORD_SIZE * len(constants.net.CHECKPOINTS) * CHUNK_SIZE
         if not filename.exists() or filename.stat().st_size < length:
             with open(filename, 'wb') as f:
                 if length > 0:
@@ -365,16 +421,19 @@ class Blockchain(Logger):
     @with_lock
     def update_size(self) -> None:
         p = self.path()
-        self._size = os.path.getsize(p)//HEADER_SIZE if p.exists() else 0
+        self._size = os.path.getsize(p)//constants.net.HEADER_RECORD_SIZE if p.exists() else 0
 
     @classmethod
     def verify_header(cls, header: dict, prev_hash: str, target: int, expected_header_hash: str=None) -> None:
         _hash = hash_header(header)
         if expected_header_hash and expected_header_hash != _hash:
             raise InvalidHeader("hash mismatches with expected: {} vs {}".format(expected_header_hash, _hash))
+        known_hash = constants.net.KNOWN_BLOCK_HASHES.get(header.get('block_height'))
+        if known_hash and known_hash != _hash:
+            raise InvalidHeader("hash differs from the known block: {} vs {}".format(known_hash, _hash))
         if prev_hash != header.get('prev_block_hash'):
             raise InvalidHeader("prev hash mismatch: %s vs %s" % (prev_hash, header.get('prev_block_hash')))
-        if constants.net.TESTNET:
+        if not constants.net.CHECK_POW:
             return
         bits = cls.target_to_bits(target)
         if bits != header.get('bits'):
@@ -385,7 +444,9 @@ class Blockchain(Logger):
             raise InvalidHeader(f"insufficient proof of work: {pow_hash_as_num} vs target {target}")
 
     def verify_chunk(self, index: int, data: bytes) -> None:
-        num = len(data) // HEADER_SIZE
+        # note: 'data' has the format of the headers file, see pad_header
+        record_size = constants.net.HEADER_RECORD_SIZE
+        num = len(data) // record_size
         start_height = index * CHUNK_SIZE
         prev_hash = self.get_hash(start_height - 1)
         target = self.get_target(index-1)
@@ -395,7 +456,7 @@ class Blockchain(Logger):
                 expected_header_hash = self.get_hash(height)
             except MissingHeader:
                 expected_header_hash = None
-            raw_header = data[i*HEADER_SIZE : (i+1)*HEADER_SIZE]
+            raw_header = unpad_header(data[i*record_size : (i+1)*record_size], height)
             header = deserialize_header(raw_header, index*CHUNK_SIZE + i)
             self.verify_header(header, prev_hash, target, expected_header_hash)
             prev_hash = hash_header(header)
@@ -422,7 +483,7 @@ class Blockchain(Logger):
             return
 
         delta_height = (index * CHUNK_SIZE - self.forkpoint)
-        delta_bytes = delta_height * HEADER_SIZE
+        delta_bytes = delta_height * constants.net.HEADER_RECORD_SIZE
         # if this chunk contains our forkpoint, only save the part after forkpoint
         # (the part before is the responsibility of the parent)
         if delta_bytes < 0:
@@ -462,6 +523,7 @@ class Blockchain(Logger):
         parent_branch_size = self.parent.height() - self.forkpoint + 1
         forkpoint = self.forkpoint  # type: Optional[int]
         parent = self.parent  # type: Optional[Blockchain]
+        record_size = constants.net.HEADER_RECORD_SIZE
         child_old_id = self.get_id()
         parent_old_id = parent.get_id()
         # swap files
@@ -475,14 +537,14 @@ class Blockchain(Logger):
         assert forkpoint > parent.forkpoint, (f"forkpoint of parent chain ({parent.forkpoint}) "
                                               f"should be at lower height than children's ({forkpoint})")
         with open(parent.path(), 'rb') as f:
-            f.seek((forkpoint - parent.forkpoint)*HEADER_SIZE)
-            parent_data = f.read(parent_branch_size*HEADER_SIZE)
+            f.seek((forkpoint - parent.forkpoint)*record_size)
+            parent_data = f.read(parent_branch_size*record_size)
         self.write(parent_data, 0)
-        parent.write(my_data, (forkpoint - parent.forkpoint)*HEADER_SIZE)
+        parent.write(my_data, (forkpoint - parent.forkpoint)*record_size)
         # swap parameters
         self.parent, parent.parent = parent.parent, self  # type: Optional[Blockchain], Optional[Blockchain]
         self.forkpoint, parent.forkpoint = parent.forkpoint, self.forkpoint
-        self._forkpoint_hash, parent._forkpoint_hash = parent._forkpoint_hash, hash_raw_header(parent_data[:HEADER_SIZE])
+        self._forkpoint_hash, parent._forkpoint_hash = parent._forkpoint_hash, hash_raw_header(unpad_header(parent_data[:record_size], forkpoint))
         self._prev_hash, parent._prev_hash = parent._prev_hash, self._prev_hash
         # parent's new name
         os.replace(child_old_name, parent.path())
@@ -512,7 +574,7 @@ class Blockchain(Logger):
         filename = self.path()
         self.assert_headers_file_available(filename)
         with open(filename, 'rb+') as f:
-            if truncate and offset != self._size * HEADER_SIZE:
+            if truncate and offset != self._size * constants.net.HEADER_RECORD_SIZE:
                 f.seek(offset)
                 f.truncate()
             f.seek(offset)
@@ -525,12 +587,12 @@ class Blockchain(Logger):
     @with_lock
     def save_header(self, header: dict) -> None:
         delta = header.get('block_height') - self.forkpoint
-        data = serialize_header(header)
+        data = pad_header(serialize_header(header))
         # headers are only _appended_ to the end:
         assert delta == self.size(), (delta, self.size())
-        assert len(data) == HEADER_SIZE
+        assert len(data) == constants.net.HEADER_RECORD_SIZE
         # note: we don't fsync, to improve perf. losing headers at end of file is ok.
-        self.write(data, delta*HEADER_SIZE, fsync=False)
+        self.write(data, delta*constants.net.HEADER_RECORD_SIZE, fsync=False)
         self.swap_with_parent()
 
     @with_lock
@@ -545,13 +607,13 @@ class Blockchain(Logger):
         name = self.path()
         self.assert_headers_file_available(name)
         with open(name, 'rb') as f:
-            f.seek(delta * HEADER_SIZE)
-            h = f.read(HEADER_SIZE)
-            if len(h) < HEADER_SIZE:
+            f.seek(delta * constants.net.HEADER_RECORD_SIZE)
+            h = f.read(constants.net.HEADER_RECORD_SIZE)
+            if len(h) < constants.net.HEADER_RECORD_SIZE:
                 raise Exception('Expected to read a full header. This was only {} bytes'.format(len(h)))
-        if h == bytes([0])*HEADER_SIZE:
+        if h == bytes(len(h)):
             return None
-        return deserialize_header(h, height)
+        return deserialize_header(unpad_header(h, height), height)
 
     def header_at_tip(self) -> Optional[dict]:
         """Return latest header."""
@@ -594,7 +656,7 @@ class Blockchain(Logger):
 
     def get_target(self, index: int) -> int:
         # compute target from chunk x, used in chunk x+1
-        if constants.net.TESTNET:
+        if not constants.net.CHECK_POW:
             return 0
         if index == -1:
             return MAX_TARGET
@@ -666,9 +728,10 @@ class Blockchain(Logger):
     def get_chainwork(self, height=None) -> int:
         if height is None:
             height = max(0, self.height())
-        if constants.net.TESTNET:
+        if not constants.net.CHECK_POW:
             # On testnet/regtest, difficulty works somewhat different.
-            # It's out of scope to properly implement that.
+            # On argentum, difficulty is per mining algorithm (multi-algo).
+            # It's out of scope to properly implement that; use chain length instead.
             return height
         last_retarget = height // CHUNK_SIZE * CHUNK_SIZE - 1
         cached_height = last_retarget

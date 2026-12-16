@@ -41,7 +41,7 @@ from .util import (
     UnrelatedTransactionException, LightningHistoryItem, get_asyncio_loop,
 )
 from .fee_policy import (
-    FeePolicy, FEERATE_FALLBACK_STATIC_FEE, FEE_LN_ETA_TARGET, FEE_LN_LOW_ETA_TARGET,
+    FeePolicy, FEE_LN_ETA_TARGET, FEE_LN_LOW_ETA_TARGET,
     FEERATE_PER_KW_MIN_RELAY_LIGHTNING, FEE_LN_MINIMUM_ETA_TARGET
 )
 from .invoices import (Invoice, Request, PR_UNPAID, PR_PAID, PR_INFLIGHT, PR_FAILED, LN_EXPIRY_NEVER,
@@ -1835,7 +1835,7 @@ class LNWallet(Logger):
         min_funding_sat = max(min_funding_sat, MIN_FUNDING_SAT)  # at least MIN_FUNDING_SAT
         if min_funding_sat > self.config.LIGHTNING_MAX_FUNDING_SAT:
             return
-        fee_policy = FeePolicy(f'feerate:{FEERATE_FALLBACK_STATIC_FEE}')
+        fee_policy = FeePolicy(f'feerate:{constants.net.FEERATE_FALLBACK_STATIC_FEE}')
         try:
             self.mktx_for_open_channel(
                 coins=coins, funding_sat=min_funding_sat, node_id=bytes(32), fee_policy=fee_policy)

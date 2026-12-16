@@ -73,7 +73,7 @@ from .lnutil import (channel_id_from_funding_tx, LnFeatures, SENT, RECEIVED, MIN
 from .plugin import run_hook, Plugins
 from .version import ELECTRUM_VERSION
 from .simple_config import SimpleConfig
-from .fee_policy import FeePolicy, FEE_ETA_TARGETS, FEERATE_DEFAULT_RELAY
+from .fee_policy import FeePolicy, FEE_ETA_TARGETS
 from . import crypto
 from . import constants
 from . import descriptor
@@ -1653,7 +1653,7 @@ class Commands(Logger):
         # e.g. {"25": 2222} -> {"25": 2222, "144": 1000, "1008": 1000}
         furthest_estimate = max(fee_est.keys()) if fee_est else 0
         further_fee_est = {
-            eta_target: FEERATE_DEFAULT_RELAY for eta_target in FEE_ETA_TARGETS
+            eta_target: constants.net.FEERATE_DEFAULT_RELAY for eta_target in FEE_ETA_TARGETS
             if eta_target > furthest_estimate
         }
         fee_est.update(further_fee_est)

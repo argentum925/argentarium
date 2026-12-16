@@ -26,6 +26,7 @@ except ImportError:
     from PyQt6.QtCore import QObject as QVideoSink
     _LUMA_PLANE_FORMATS = frozenset()
 
+from electrum import constants
 from electrum.logging import get_logger
 from electrum.qrreader import get_qr_reader
 from electrum.util import profiler
@@ -178,7 +179,7 @@ class QEQRImageProvider(QQuickImageProvider):
         # (unknown schemes might be found when a colon is in a serialized TX, which
         # leads to mangling of the tx, so we check for supported schemes.)
         uri = urllib.parse.urlparse(qstr)
-        if uri.scheme and uri.scheme in ['bitcoin', 'lightning']:
+        if uri.scheme and uri.scheme in [constants.net.BIP21_URI_SCHEME, 'lightning']:
             # urlencode request parameters
             query = urllib.parse.parse_qs(uri.query)
             query = urllib.parse.urlencode(query, doseq=True, quote_via=urllib.parse.quote)

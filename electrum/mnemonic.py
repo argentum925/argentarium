@@ -31,6 +31,7 @@ from typing import Sequence, Dict, Iterator, Optional
 from types import MappingProxyType
 
 from . import crandom
+from . import constants
 from .util import resource_path, bfh
 from .crypto import hmac_oneshot
 from . import version
@@ -203,6 +204,8 @@ class Mnemonic(Logger):
         from .keystore import bip39_is_checksum_valid
         if seed_type is None:
             seed_type = 'segwit'
+        if seed_type == 'segwit' and not constants.net.SEGWIT_ENABLED:
+            seed_type = 'standard'  # e.g. argentum: no SegWit on chain
         if num_bits is None:
             num_bits = 132
         prefix = version.seed_prefix(seed_type)

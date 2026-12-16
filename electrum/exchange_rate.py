@@ -14,6 +14,7 @@ from aiorpcx.curio import timeout_after, ignore_after
 import aiohttp
 
 from . import util
+from . import constants
 from .bitcoin import COIN
 from .i18n import _
 from .util import (
@@ -661,6 +662,8 @@ class FxThread(ThreadJob, EventListener, NetworkRetryManager[str]):
                 await self.exchange.update_spot_rates_safe(self.ccy)
 
     def is_enabled(self) -> bool:
+        if not constants.net.HAS_FIAT_RATES:
+            return False  # rate providers here quote BTC, not this coin
         return self.config.FX_USE_EXCHANGE_RATE
 
     def set_enabled(self, b: bool) -> None:

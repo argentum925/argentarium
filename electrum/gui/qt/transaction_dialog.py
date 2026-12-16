@@ -43,6 +43,7 @@ from qrcode import exceptions
 from electrum import bitcoin
 
 from electrum.bitcoin import NLOCKTIME_BLOCKHEIGHT_MAX, DummyAddress
+from electrum import constants
 from electrum.i18n import _
 from electrum.plugin import run_hook
 from electrum.transaction import SerializationError, Transaction, PartialTransaction, TxOutpoint, TxinDataFetchProgress
@@ -1058,7 +1059,7 @@ class TxDialog(QDialog, MessageBoxMixin):
         vbox.addWidget(hbox_stats_w)
 
         # set visibility after parenting can be determined by Qt
-        self.rbf_label.setVisible(True)
+        self.rbf_label.setVisible(constants.net.RBF_ENABLED)
         self.locktime_final_label.setVisible(True)
 
     def set_title(self):

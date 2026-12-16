@@ -5,6 +5,7 @@ from PyQt6.QtGui import QCursor
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QSlider, QToolTip, QComboBox, QWidget
 
+from electrum import constants
 from electrum.i18n import _
 from electrum.fee_policy import FeeMethod, FeePolicy
 from electrum.network import Network
@@ -25,6 +26,9 @@ class FeeComboBox(QComboBox):
             _('Mempool based: fee rate is targeting a depth in the memory pool')
             ]
         )
+        if constants.net.FLAT_FEERATE is not None:  # nothing to choose
+            self.help_msg = _('This network has one fee rate for all transactions.')
+            self.hide()
 
     def on_fee_type(self, x):
         method = FeeMethod.slider_values()[x]
@@ -50,6 +54,8 @@ class FeeSlider(QSlider):
         self.update(is_initialized=False)
         self.valueChanged.connect(self.moved)
         self._active = True
+        if constants.net.FLAT_FEERATE is not None:  # nothing to choose
+            self.hide()
 
     @property
     def dyn(self) -> bool:

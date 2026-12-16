@@ -44,7 +44,6 @@ if TYPE_CHECKING:
 
 COINBASE_MATURITY = 100
 COIN = 100000000
-TOTAL_COIN_SUPPLY_LIMIT_IN_BTC = 21000000
 
 NLOCKTIME_MIN = 0
 NLOCKTIME_BLOCKHEIGHT_MAX = 500_000_000 - 1
@@ -328,13 +327,15 @@ def construct_script(
 
 def relayfee(network: 'Network' = None) -> int:
     """Returns feerate in sat/kbyte."""
-    from .fee_policy import FEERATE_MIN_RELAY, FEERATE_DEFAULT_RELAY, FEERATE_MAX_RELAY
+    from .fee_policy import FEERATE_MIN_RELAY
+    if constants.net.FLAT_FEERATE is not None:
+        return constants.net.FLAT_FEERATE
     if network and network.relay_fee is not None:
         fee = network.relay_fee
     else:
-        fee = FEERATE_DEFAULT_RELAY
+        fee = constants.net.FEERATE_DEFAULT_RELAY
     # sanity safeguards, as network.relay_fee is coming from a server:
-    fee = min(fee, FEERATE_MAX_RELAY)
+    fee = min(fee, constants.net.FEERATE_MAX_RELAY)
     fee = max(fee, FEERATE_MIN_RELAY)
     return fee
 
@@ -350,7 +351,7 @@ DUST_LIMIT_P2WPKH = 294
 
 def dust_threshold(network: 'Network' = None) -> int:
     """Returns the dust limit in satoshis."""
-    return DUST_LIMIT_P2PKH
+    return constants.net.DUST_LIMIT_P2PKH
 
 
 def hash_encode(x: bytes) -> str:
@@ -411,8 +412,16 @@ def p2wsh_nested_script(witness_script: bytes) -> bytes:
     return construct_script([0, wsh])
 
 
+def check_script_type_is_safe(txin_type: str, *, net=None) -> None:
+    """Refuse SegWit script types while SegWit is not active: anyone could spend such coins."""
+    if net is None: net = constants.net
+    if is_segwit_script_type(txin_type) and not net.SEGWIT_ENABLED:
+        raise BitcoinException(f"script type {txin_type} needs SegWit, which is not active on this network")
+
+
 def pubkey_to_address(txin_type: str, pubkey: str, *, net=None) -> str:
     from . import descriptor
+    check_script_type_is_safe(txin_type, net=net)
     desc = descriptor.get_singlesig_descriptor_from_legacy_leaf(pubkey=pubkey, script_type=txin_type)
     return desc.expand().address(net=net)
 
@@ -420,6 +429,7 @@ def pubkey_to_address(txin_type: str, pubkey: str, *, net=None) -> str:
 # TODO this method is confusingly named
 def redeem_script_to_address(txin_type: str, scriptcode: bytes, *, net=None) -> str:
     assert isinstance(scriptcode, bytes)
+    check_script_type_is_safe(txin_type, net=net)
     if txin_type == 'p2sh':
         # given scriptcode is a redeem_script
         return hash160_to_p2sh(hash_160(scriptcode), net=net)
@@ -682,6 +692,8 @@ def deserialize_privkey(key: str) -> Tuple[str, bytes, bool]:
         if vch[0] != constants.net.WIF_PREFIX:
             raise BitcoinException('invalid prefix ({}) for WIF key (2)'.format(vch[0]))
 
+    check_script_type_is_safe(txin_type)
+
     if len(vch) not in [33, 34]:
         raise BitcoinException('invalid vch len for WIF key: {}'.format(len(vch)))
     compressed = False
@@ -713,6 +725,8 @@ def address_from_private_key(sec: str) -> str:
 
 def is_segwit_address(addr: str, *, net=None) -> bool:
     if net is None: net = constants.net
+    if not net.SEGWIT_ENABLED:
+        return False
     try:
         witver, witprog = segwit_addr.decode_segwit_address(net.SEGWIT_HRP, addr)
     except Exception as e:
@@ -722,6 +736,8 @@ def is_segwit_address(addr: str, *, net=None) -> bool:
 
 def is_taproot_address(addr: str, *, net=None) -> bool:
     if net is None: net = constants.net
+    if not net.SEGWIT_ENABLED:
+        return False
     try:
         witver, witprog = segwit_addr.decode_segwit_address(net.SEGWIT_HRP, addr)
     except Exception as e:
@@ -774,7 +790,8 @@ def minikey_to_private_key(text: str) -> bytes:
 
 
 def _get_dummy_address(purpose: str) -> str:
-    return redeem_script_to_address('p2wsh', sha256(bytes(purpose, "utf8")))
+    # note: only compared with, never paid to, so it may be SegWit on any network
+    return script_to_p2wsh(sha256(bytes(purpose, "utf8")))
 
 
 _dummy_addr_funcs = set()
@@ -881,9 +898,10 @@ def control_block_for_taproot_script_spend(
 
 
 # user message signing
-def usermessage_magic(message: bytes) -> bytes:
+def usermessage_magic(message: bytes, *, net=None) -> bytes:
+    if net is None: net = constants.net
     length = var_int(len(message))
-    return b"\x18Bitcoin Signed Message:\n" + length + message
+    return var_int(len(net.MESSAGE_PREFIX)) + net.MESSAGE_PREFIX + length + message
 
 
 def ecdsa_sign_usermessage(ec_privkey, message: Union[bytes, str], *, is_compressed: bool) -> bytes:
@@ -896,7 +914,7 @@ def verify_usermessage_with_address(address: str, sig65: bytes, message: bytes, 
     from electrum_ecc import ECPubkey
     assert_bytes(sig65, message)
     if net is None: net = constants.net
-    h = sha256d(usermessage_magic(message))
+    h = sha256d(usermessage_magic(message, net=net))
     try:
         public_key, compressed, txin_type_guess = ECPubkey.from_ecdsa_sig65(sig65, h)
     except Exception as e:
@@ -905,6 +923,8 @@ def verify_usermessage_with_address(address: str, sig65: bytes, message: bytes, 
     pubkey_hex = public_key.get_public_key_hex(compressed)
     txin_types = (txin_type_guess,) if txin_type_guess else PUBKEYHASH_SCRIPT_TYPES
     for txin_type in txin_types:
+        if is_segwit_script_type(txin_type) and not net.SEGWIT_ENABLED:
+            continue
         addr = pubkey_to_address(txin_type, pubkey_hex, net=net)
         if address == addr:
             break

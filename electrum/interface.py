@@ -81,12 +81,32 @@ assert PREFERRED_NETWORK_PROTOCOL in KNOWN_ELEC_PROTOCOL_TRANSPORTS
 
 MAX_NUM_HEADERS_PER_REQUEST = 2016
 assert MAX_NUM_HEADERS_PER_REQUEST >= CHUNK_SIZE
+MIN_NUM_HEADERS_FOR_SPLIT = 100  # if a server calls a reply for this many too large, we give up on it
 
 MAX_SERVER_BANNER_LEN = 2000  # in chars
 
 BHI_LOCK_PRIO_HIGH = 0
 BHI_LOCK_PRIO_MEDIUM = 100
 BHI_LOCK_PRIO_LOW = 200
+
+
+def _to_basic_header(raw_header: bytes, height: int) -> bytes:
+    """Return the block header without merge-mining data: the bytes that the block hash is over.
+
+    On merge-mined (AuxPoW) chains such as argentum, servers send headers with the auxpow data appended.
+    It only proves work on the parent chain, which this client does not check (see AbstractNet.CHECK_POW),
+    so it is dropped.
+    An Equihash header is longer than the others and is never merge-mined, so nothing may follow it.
+    """
+    version = int.from_bytes(raw_header[0:4], byteorder='little')
+    header_size = blockchain.get_header_size(version, height)
+    if len(raw_header) == header_size:
+        return raw_header
+    if (constants.net.AUXPOW and version & blockchain.AUXPOW_VERSION_BIT
+            and header_size == HEADER_SIZE and len(raw_header) > HEADER_SIZE):
+        return raw_header[:HEADER_SIZE]
+    raise RequestCorrupted(f"invalid header size. got {len(raw_header)}, expected {header_size}")
+
 
 class NetworkTimeout:
     # seconds
@@ -907,7 +927,7 @@ class Interface(Logger):
             return blockchain.deserialize_header(raw_header, height)
         self.logger.info(f'requesting block header {height} in {mode=}')
         res = await self.session.send_request('blockchain.block.header', [height], timeout=timeout)
-        return blockchain.deserialize_header(bytes.fromhex(res), height)
+        return blockchain.deserialize_header(_to_basic_header(bytes.fromhex(res), height), height)
 
     async def get_block_headers(
         self,
@@ -932,7 +952,19 @@ class Interface(Logger):
             f"requesting block headers: [{start_height}, {start_height+count-1}], {count=}"
             + (f" (in {mode=})" if mode is not None else "")
         )
-        res = await self.session.send_request('blockchain.block.headers', [start_height, count], timeout=timeout)
+        try:
+            res = await self.session.send_request('blockchain.block.headers', [start_height, count], timeout=timeout)
+        except aiorpcx.jsonrpc.RPCError as e:
+            # Merge-mined headers can be so large that the reply is over the server's limit. Ask for less at a time.
+            if "response too large" not in e.message or count <= MIN_NUM_HEADERS_FOR_SPLIT:
+                raise
+            self.logger.info(f"reply too large for {count} headers from {start_height}. asking for half")
+            half = count // 2
+            headers = list(await self.get_block_headers(start_height=start_height, count=half, timeout=timeout, mode=mode))
+            if len(headers) == half:
+                headers += await self.get_block_headers(
+                    start_height=start_height + half, count=count - half, timeout=timeout, mode=mode)
+            return headers
         # check response
         assert_dict_contains_field(res, field_name='count')
         assert_dict_contains_field(res, field_name='max')
@@ -943,11 +975,11 @@ class Interface(Logger):
             assert_list_or_tuple(hex_headers_list)
             for item in hex_headers_list:
                 assert_hex_str(item)
-                if len(item) != HEADER_SIZE * 2:
-                    raise RequestCorrupted(f"invalid header size. got {len(item)//2}, expected {HEADER_SIZE}")
             if len(hex_headers_list) != res['count']:
                 raise RequestCorrupted(f"{len(hex_headers_list)=} != {res['count']=}")
-            headers = list(bfh(hex_header) for hex_header in hex_headers_list)
+            headers = list(
+                _to_basic_header(bfh(hex_header), height)
+                for height, hex_header in enumerate(hex_headers_list, start=start_height))
         else: # proto 1.4
             hex_headers_concat = assert_dict_contains_field(res, field_name='hex')
             assert_hex_str(hex_headers_concat)
@@ -985,7 +1017,7 @@ class Interface(Logger):
             headers = await self.get_block_headers(start_height=index * CHUNK_SIZE, count=CHUNK_SIZE)
         finally:
             self.requested_chunks.discard(index)
-        conn = self._blockchain.connect_chunk(index, data=b"".join(headers))
+        conn = self._blockchain.connect_chunk(index, data=b"".join(blockchain.pad_header(h) for h in headers))
         if not conn:
             raise RequestCorrupted(f"chunk ({index=}, for {height=}) does not connect to blockchain")
         return None
@@ -1024,14 +1056,16 @@ class Interface(Logger):
                 size = end_height - start_height + 1
                 coro = self.get_block_headers(start_height=start_height, count=size, mode=ChainResolutionMode.CATCHUP)
                 tasks.append((index, await group.spawn(coro)))
-        # try to connect chunks
-        num_headers = 0
-        for index, task in tasks:
-            headers = task.result()
-            conn = self._blockchain.connect_chunk(index, data=b"".join(headers))
-            if not conn:
-                break
-            num_headers += len(headers)
+            # Try to connect chunks, each as soon as it is here. If the server ends the session or is too slow for
+            # the later ones, we keep what we got. Otherwise a server that always cuts us off at the same point
+            # would keep us from ever getting further.
+            num_headers = 0
+            for index, task in tasks:
+                headers = await task
+                conn = self._blockchain.connect_chunk(index, data=b"".join(blockchain.pad_header(h) for h in headers))
+                if not conn:
+                    break
+                num_headers += len(headers)
         # We started at a chunk boundary, instead of requested `height`. Need to correct for that.
         offset = height - index0 * CHUNK_SIZE
         return max(0, num_headers - offset)
@@ -1063,6 +1097,10 @@ class Interface(Logger):
             self.session = session  # type: NotificationSession
             self.session.set_default_timeout(self.network.get_network_timeout_seconds(NetworkTimeout.Generic))
             client_prange = [version.PROTOCOL_VERSION_MIN, version.PROTOCOL_VERSION_MAX]
+            if constants.net.AUXPOW:
+                # AuxPoW headers have variable length; only the 1.6+ list form of
+                # blockchain.block.headers lets us split them without parsing the auxpow.
+                client_prange[0] = '1.6'
             try:
                 ver = await session.send_request('server.version', [self.client_name(), client_prange])
             except aiorpcx.jsonrpc.RPCError as e:
@@ -1136,6 +1174,8 @@ class Interface(Logger):
             await self.session.send_request('server.ping')
 
     async def request_fee_estimates(self):
+        if constants.net.FLAT_FEERATE is not None:
+            return
         while True:
             async with OldTaskGroup() as group:
                 fee_tasks = []
@@ -1171,7 +1211,7 @@ class Interface(Logger):
             height = assert_dict_contains_field(resp_header, field_name='height')
             assert_non_negative_integer(height)
             header_hex = assert_dict_contains_field(resp_header, field_name='hex')
-            header_bytes = bfh(header_hex)
+            header_bytes = _to_basic_header(bfh(header_hex), height)
             assert len(resp_header) == 2, f"resp_header contains redundant fields. got {resp_header.keys()}"
             header_dict = blockchain.deserialize_header(header_bytes, height)
             # process header
@@ -1660,7 +1700,7 @@ class Interface(Logger):
             return ''
         if not isinstance(res, str):
             raise RequestCorrupted(f'{res!r} should be a str')
-        address = res.removeprefix('bitcoin:')
+        address = res.removeprefix(constants.net.BIP21_URI_SCHEME + ':')
         if not bitcoin.is_address(address):
             # note: do not hard-fail -- allow server to use future-type
             #       bitcoin address we do not recognize

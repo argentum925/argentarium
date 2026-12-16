@@ -12,7 +12,7 @@ from .lnutil import hex_to_bytes
 from . import bolt11
 from .bolt11 import decode_bolt11_invoice, BOLT11Addr
 from . import constants
-from .bitcoin import COIN, TOTAL_COIN_SUPPLY_LIMIT_IN_BTC
+from .bitcoin import COIN
 from .bitcoin import address_to_script
 from .transaction import PartialTxOutput
 from .crypto import sha256d
@@ -212,7 +212,7 @@ class BaseInvoice(StoredObject):
         if value is None:
             return
         if isinstance(value, int):
-            if not (0 <= value <= TOTAL_COIN_SUPPLY_LIMIT_IN_BTC * COIN * 1000):
+            if not (0 <= value <= constants.net.COIN_LIMIT * COIN * 1000):
                 raise InvoiceError(f"amount is out-of-bounds: {value!r} msat")
         elif isinstance(value, str):
             if value != '!':

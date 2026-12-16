@@ -41,12 +41,12 @@ import re
 import electrum_ecc as ecc
 from electrum_ecc.util import bip340_tagged_hash
 
-from . import bitcoin, bip32
+from . import bitcoin, bip32, constants
 from .bip32 import BIP32Node
 from .util import to_bytes, bfh, chunks, is_hex_str, parse_max_spend
 from .bitcoin import (
     TYPE_ADDRESS, TYPE_SCRIPT, hash_160, hash160_to_p2sh, hash160_to_p2pkh, hash_to_segwit_addr, var_int,
-    TOTAL_COIN_SUPPLY_LIMIT_IN_BTC, COIN, opcodes, base_decode, base_encode, construct_witness, construct_script,
+    COIN, opcodes, base_decode, base_encode, construct_witness, construct_script,
     taproot_tweak_seckey
 )
 from .crypto import sha256d, sha256
@@ -893,7 +893,7 @@ def parse_witness(vds: BCDataStream, txin: TxInput) -> None:
 
 def parse_output(vds: BCDataStream) -> TxOutput:
     value = vds.read_int64()
-    if value > TOTAL_COIN_SUPPLY_LIMIT_IN_BTC * COIN:
+    if value > constants.net.COIN_LIMIT * COIN:
         raise SerializationError('invalid output amount (too large)')
     if value < 0:
         raise SerializationError('invalid output amount (negative)')
@@ -2496,7 +2496,7 @@ class PartialTransaction(Transaction):
         return self.outputs()[idx]
 
     def set_rbf(self, rbf: bool) -> None:
-        nSequence = 0xffffffff - (2 if rbf else 1)
+        nSequence = 0xffffffff - (2 if rbf and constants.net.RBF_ENABLED else 1)
         for txin in self.inputs():
             txin.nsequence = nSequence
         self.invalidate_ser_cache()
