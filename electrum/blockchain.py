@@ -20,6 +20,7 @@
 # ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 # CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
+import collections
 import os
 import threading
 import time
@@ -27,6 +28,8 @@ from typing import Optional, Dict, Mapping, Sequence, TYPE_CHECKING
 from pathlib import Path
 
 from . import util
+from . import argpow
+from . import auxpow
 from .bitcoin import hash_encode
 from .crypto import sha256d
 from . import constants
@@ -151,10 +154,69 @@ def hash_raw_header(header: bytes) -> str:
 pow_hash_header = hash_header
 
 
+class MissingPowContext(Exception):
+    """A header that argentum's difficulty rule needs is not stored here.
+
+    This says nothing against the header being checked: fetch the missing group and check again. Never read it as
+    "invalid" (callers delete headers files on that), and never as "no such block" (that gives powLimit, so a server
+    could choose the lowest difficulty).
+    """
+    def __init__(self, height: int):
+        super().__init__(f"header {height} is needed to check the difficulty and is not stored")
+        self.height = height
+
+
+class NoArgentumRule(MissingPowContext):
+    """argentum: this wallet has no rule for the height (below nBIP146Height, 2,977,000 on mainnet: the older difficulty
+    and chain work rules are not built). Only a run without checkpoints reaches it, and such runs are not supported:
+    the interface refuses them (Interface._fetch_pow_context). It is "cannot tell", never
+    "invalid", so that no headers file is deleted on it."""
+    def __init__(self, height: int, what: str):
+        Exception.__init__(self, f"no {what} rule for block {height} on {constants.net.NET_NAME}: a run without "
+                                 f"checkpoints at or above block {constants.net.DIGISHIELD.start_height} is not supported")
+        self.height = height
+
+
+def check_native_work(header: dict, bits: int) -> None:
+    """argentum's CheckProofOfWork for a block that is not merge-mined: the hash of its algorithm meets its target."""
+    target = argpow.set_compact(bits)
+    if target == 0:
+        raise InvalidHeader("target is zero")
+    raw = serialize_header(header)
+    assert len(raw) == HEADER_SIZE, len(raw)  # Equihash blocks have no rule here (the swap is not scheduled)
+    pow_hash = int.from_bytes(argpow.pow_hash(argpow.algo_of(header['version']), raw), 'little')
+    if pow_hash > target:
+        raise InvalidHeader(f"insufficient proof of work: {pow_hash} vs target {target}")
+
+
+def check_auxpow_work(header: dict) -> None:
+    """The work of a merge-mined block is in its merge-mining proof (electrum/auxpow.py), which comes from the server
+    with the header (header['auxpow_proof']). The header is stored without it. No proof: refused."""
+    proof = header.get('auxpow_proof')
+    if not proof:
+        raise InvalidHeader("merge-mined header without its merge-mining proof")
+    try:
+        auxpow.check_merge_mined(serialize_header(header), header['block_height'], proof)
+    except auxpow.AuxPowError as e:
+        raise InvalidHeader(f"merge-mining proof: {e}") from e
+
+
+def deserialize_server_header(raw: bytes, height: int) -> dict:
+    """deserialize_header for a header from a server: keeps the merge-mining proof that came with it
+    (interface.ServerHeader). serialize_header never reads it, so it is neither hashed nor stored."""
+    header = deserialize_header(raw, height)
+    proof = getattr(raw, 'auxpow_proof', None)
+    if proof:
+        header['auxpow_proof'] = proof
+    return header
+
+
 # block hash -> chain work; up to and including that block
 _CHAINWORK_CACHE = {
     "0000000000000000000000000000000000000000000000000000000000000000": 0,  # virtual block at height -1
 }  # type: Dict[str, int]
+# argentum: block hash -> chain work from the block after the last checkpoint up to and including that block
+_ARGENTUM_CHAINWORK_CACHE = {}  # type: Dict[str, int]
 
 
 class BlockchainManager(Logger):
@@ -192,7 +254,12 @@ class BlockchainManager(Logger):
         # consistency checks
         if best_chain.height() > constants.net.max_checkpoint():
             header_after_cp = best_chain.read_header(constants.net.max_checkpoint()+1)
-            if not header_after_cp or not best_chain.can_connect(header_after_cp, check_height=False):
+            try:  # a stored header: its merge-mining proof is not kept, so no work check
+                connects = header_after_cp and best_chain.can_connect(header_after_cp, check_height=False, check_work=False)
+            except MissingPowContext as e:
+                self.logger.info(f"[blockchain] keeping best chain: cannot check it yet ({e})")
+                connects = True  # the interface fetches the group below the checkpoint before it syncs
+            if not connects:
                 self.logger.warning("[blockchain] deleting best chain. cannot connect header after last cp to last cp.")
                 best_chain.path().unlink()
                 best_chain.update_size()
@@ -233,7 +300,12 @@ class BlockchainManager(Logger):
         if first_hash != hash_header(h):
             self._delete_chain(filename, "incorrect first hash for chain")
             return
-        if not b.parent.can_connect(h, check_height=False):
+        try:
+            connects = b.parent.can_connect(h, check_height=False, check_work=False)
+        except MissingPowContext as e:
+            self.logger.info(f"keeping fork {filename}: cannot check it yet ({e})")
+            connects = True
+        if not connects:
             self._delete_chain(filename, "cannot connect chain to parent")
             return
         chain_id = b.get_id()
@@ -292,7 +364,12 @@ class BlockchainManager(Logger):
             chains = list(self.blockchains.values())
         chains = [chain for chain in chains
                   if chain.check_hash(height=height, header_hash=header_hash)]
-        chains = sorted(chains, key=lambda x: x.get_chainwork(), reverse=True)
+        def work(chain: 'Blockchain'):
+            try:
+                return True, chain.get_chainwork()
+            except MissingPowContext:  # argentum: cannot count yet; after every chain that can be counted
+                return False, 0
+        chains = sorted(chains, key=work, reverse=True)
         return chains
 
 
@@ -424,7 +501,8 @@ class Blockchain(Logger):
         self._size = os.path.getsize(p)//constants.net.HEADER_RECORD_SIZE if p.exists() else 0
 
     @classmethod
-    def verify_header(cls, header: dict, prev_hash: str, target: int, expected_header_hash: str=None) -> None:
+    def verify_header(cls, header: dict, prev_hash: str, target: Optional[int], expected_header_hash: str=None, *,
+                      argentum_bits: int = None, check_work: bool = True) -> None:
         _hash = hash_header(header)
         if expected_header_hash and expected_header_hash != _hash:
             raise InvalidHeader("hash mismatches with expected: {} vs {}".format(expected_header_hash, _hash))
@@ -435,6 +513,18 @@ class Blockchain(Logger):
             raise InvalidHeader("prev hash mismatch: %s vs %s" % (prev_hash, header.get('prev_block_hash')))
         if not constants.net.CHECK_POW:
             return
+        if constants.net.DIFFICULTY_RULE != "bitcoin":
+            if header['block_height'] <= constants.net.max_checkpoint():
+                return  # the hash links to the checkpoints are the proof there
+            assert argentum_bits is not None, "the caller computes argentum's bits (argentum_expected_bits)"
+            if header.get('bits') != argentum_bits:
+                raise InvalidHeader("bits mismatch: %s vs %s" % (argentum_bits, header.get('bits')))
+            if check_work:  # stored headers are checked without it: merge-mined ones keep no proof
+                if header['version'] & AUXPOW_VERSION_BIT:
+                    check_auxpow_work(header)
+                else:
+                    check_native_work(header, argentum_bits)
+            return
         bits = cls.target_to_bits(target)
         if bits != header.get('bits'):
             raise InvalidHeader("bits mismatch: %s vs %s" % (bits, header.get('bits')))
@@ -443,13 +533,15 @@ class Blockchain(Logger):
         if pow_hash_as_num > target:
             raise InvalidHeader(f"insufficient proof of work: {pow_hash_as_num} vs target {target}")
 
-    def verify_chunk(self, index: int, data: bytes) -> None:
+    def verify_chunk(self, index: int, data: bytes, proofs: Mapping[int, bytes] = None) -> None:
         # note: 'data' has the format of the headers file, see pad_header
         record_size = constants.net.HEADER_RECORD_SIZE
         num = len(data) // record_size
         start_height = index * CHUNK_SIZE
         prev_hash = self.get_hash(start_height - 1)
-        target = self.get_target(index-1)
+        argentum = constants.net.DIFFICULTY_RULE != "bitcoin"
+        target = None if argentum else self.get_target(index-1)
+        headers, cache = [], {}  # this chunk so far; stored headers read below it
         for i in range(num):
             height = start_height + i
             try:
@@ -458,7 +550,14 @@ class Blockchain(Logger):
                 expected_header_hash = None
             raw_header = unpad_header(data[i*record_size : (i+1)*record_size], height)
             header = deserialize_header(raw_header, index*CHUNK_SIZE + i)
-            self.verify_header(header, prev_hash, target, expected_header_hash)
+            if proofs and height in proofs:
+                header['auxpow_proof'] = proofs[height]
+            bits = None
+            if argentum and constants.net.CHECK_POW and height > constants.net.max_checkpoint():
+                self.argentum_check_rules(header, chunk_start=start_height, chunk_headers=headers, cache=cache)
+                bits = self.argentum_expected_bits(header, chunk_start=start_height, chunk_headers=headers, cache=cache)
+            self.verify_header(header, prev_hash, target, expected_header_hash, argentum_bits=bits)
+            headers.append(header)
             prev_hash = hash_header(header)
 
     @with_lock
@@ -517,7 +616,11 @@ class Blockchain(Logger):
         they will be stored in different files."""
         if self.parent is None:
             return False
-        if self.parent.get_chainwork() >= self.get_chainwork():
+        try:
+            if self.parent.get_chainwork() >= self.get_chainwork():
+                return False
+        except MissingPowContext as e:  # argentum: cannot count yet; the parent stays, as on equal work
+            self.logger.info(f"not swapping {self.forkpoint}: cannot count chain work yet ({e})")
             return False
         self.logger.info(f"swapping {self.forkpoint} {self.parent.forkpoint}")
         parent_branch_size = self.parent.height() - self.forkpoint + 1
@@ -656,6 +759,8 @@ class Blockchain(Logger):
 
     def get_target(self, index: int) -> int:
         # compute target from chunk x, used in chunk x+1
+        if constants.net.CHECK_POW and constants.net.DIFFICULTY_RULE != "bitcoin":
+            raise NotImplementedError("argentum has no target per group of 2016 (see argentum_expected_bits)")
         if not constants.net.CHECK_POW:
             return 0
         if index == -1:
@@ -678,6 +783,104 @@ class Blockchain(Logger):
         # not any target can be represented in 32 bits:
         new_target = self.bits_to_target(self.target_to_bits(new_target))
         return new_target
+
+    def argentum_expected_bits(self, header: dict, *, chunk_start: int = None, chunk_headers: Sequence[dict] = (),
+                               cache: Dict[int, dict] = None) -> int:
+        """The bits that argentum's node requires of `header` (src/pow.cpp GetNextWorkRequired, DigiShield).
+
+        Headers below `header` come from this chain, and from chunk_headers for heights from chunk_start up (the chunk
+        being checked is not stored yet). Raises MissingPowContext when a needed header is not stored, and its subclass
+        NoArgentumRule when this wallet has no rule for the height (mainnet below DigiShield: only without checkpoints).
+        """
+        net = constants.net
+        p = net.DIGISHIELD
+        limit = argpow.get_compact(p.pow_limit)
+        height = header['block_height']
+        at = self._argentum_reader(chunk_start, chunk_headers, cache)
+        if height == 0 or net.DIFFICULTY_RULE == "easy":  # genesis; fEasyPow (regtest)
+            return limit
+        last_height = height - 1
+        if p.allow_min_difficulty_blocks and header['timestamp'] > at(last_height)['timestamp'] + p.target_spacing * 2:
+            return limit
+        if last_height < p.start_height:
+            raise NoArgentumRule(height, "difficulty")
+        first = last_height - p.n_algos * p.averaging_interval  # pindexFirst
+        prev_algo = self._argentum_last_of_algo(at, last_height, argpow.algo_of(header['version']), p)
+        if prev_algo is None or first < 0:
+            return limit
+
+        def mtp(top: int) -> int:
+            return argpow.median_time_past([at(h)['timestamp'] for h in range(max(0, top - 10), top + 1)])
+        return argpow.digishield_bits(p, last_height=last_height, mtp_last=mtp(last_height), mtp_first=mtp(first),
+                                      prev_algo=prev_algo)
+
+    def _argentum_reader(self, chunk_start: Optional[int], chunk_headers: Sequence[dict], cache: Optional[Dict[int, dict]]):
+        """at(h): the header at h, from chunk_headers for heights from chunk_start up (the chunk being checked is not
+        stored yet), else from this chain. Raises MissingPowContext when it is not stored."""
+        if cache is None:
+            cache = {}
+
+        def at(h: int) -> dict:
+            if chunk_start is not None and h >= chunk_start:
+                return chunk_headers[h - chunk_start]
+            if h not in cache:
+                stored = self.read_header(h)
+                if stored is None:
+                    raise MissingPowContext(h)
+                cache[h] = stored
+            return cache[h]
+        return at
+
+    def argentum_check_rules(self, header: dict, *, chunk_start: int = None, chunk_headers: Sequence[dict] = (),
+                             cache: Dict[int, dict] = None) -> None:
+        """The header rules of argentum's node (src/validation.cpp) that need no hash: the algorithm field holds an
+        assigned value (bad-algo-value), the block carries argentum's chain ID (bad-chain-id, part of the merge-mining
+        check), and no more blocks in a row of one algorithm than allowed (algo-toomany, IsSequentialAlgoViolation:
+        argentum's own rule, with nothing like it in Bitcoin). Run before the bits and any hash. Raises InvalidHeader,
+        or MissingPowContext (a needed header is not stored).
+
+        Like upstream Electrum, a light wallet that judges a header by checkpoint, link, difficulty and work and leaves
+        Bitcoin's other header rules to full nodes, this wallet does not check the rules argentum shares with Bitcoin:
+        time after the median of 11, time not too far ahead of the clock, and minimum version. A header that breaks one
+        still needs real work to be taken.
+
+        Not here either, because none can fail where the wallet checks (above the last checkpoint): bad-algo-for-height
+        (argpow.algo_of returns one of the six, and all six are allowed below nVerusSwapHeight, which is not set) and
+        early-auxpow-block (nStartAuxPow: mainnet 1,825,000, testnet and regtest 1)."""
+        net = constants.net
+        height = header['block_height']
+        version = header['version']
+        at = self._argentum_reader(chunk_start, chunk_headers, cache)
+        value = version >> 9 & 7
+        if height >= net.STRICT_ALGO_FIELD_HEIGHT and value not in argpow.ALGO_NAMES:  # bad-algo-value
+            raise InvalidHeader(f"algorithm field holds no assigned value: {value}")
+        if (height >= net.AUXPOW_STRICT_CHAIN_ID_HEIGHT and version != 1  # bad-chain-id; version 1 is legacy
+                and auxpow.chain_id_of(version) != auxpow.strict_chain_id_field()):
+            raise InvalidHeader(f"block does not carry our chain ID: {auxpow.chain_id_of(version):#x}")
+        if net.SEQUENTIAL_ALGO and height > net.SEQUENTIAL_ALGO[0]:  # algo-toomany (IsSequentialAlgoViolation)
+            start2, max1, max2 = net.SEQUENTIAL_ALGO[1:]
+            max_count = max2 if height > start2 else max1
+            algo = argpow.algo_of(version)
+            count, h = 1, height - 1  # counts the block being checked
+            while h >= 0 and count <= max_count and argpow.algo_of(at(h)['version']) == algo:
+                count, h = count + 1, h - 1
+            if count > max_count:
+                raise InvalidHeader(f"more than {max_count} blocks in a row of one algorithm")
+
+    @staticmethod
+    def _argentum_last_of_algo(at, last_height: int, algo: int, p: 'argpow.DigiShieldParams'):
+        """src/pow.cpp GetLastBlockIndexForAlgo: (height, bits) of the last block of `algo` at or below last_height.
+        Where min-difficulty blocks are allowed, those (more than 2 x nTargetSpacing after their parent) are passed over.
+        None only when the walk passes height 0; a header that is not stored raises MissingPowContext."""
+        for h in range(last_height, -1, -1):
+            block = at(h)
+            if argpow.algo_of(block['version']) != algo:
+                continue
+            if (p.allow_min_difficulty_blocks and h > 0
+                    and block['timestamp'] > at(h - 1)['timestamp'] + p.target_spacing * 2):
+                continue
+            return h, block['bits']
+        return None
 
     @classmethod
     def bits_to_target(cls, bits: int) -> int:
@@ -730,9 +933,10 @@ class Blockchain(Logger):
             height = max(0, self.height())
         if not constants.net.CHECK_POW:
             # On testnet/regtest, difficulty works somewhat different.
-            # On argentum, difficulty is per mining algorithm (multi-algo).
             # It's out of scope to properly implement that; use chain length instead.
             return height
+        if constants.net.DIFFICULTY_RULE != "bitcoin":
+            return self._argentum_chainwork(height)
         last_retarget = height // CHUNK_SIZE * CHUNK_SIZE - 1
         cached_height = last_retarget
         while _CHAINWORK_CACHE.get(self.get_hash(cached_height)) is None:
@@ -752,7 +956,51 @@ class Blockchain(Logger):
         work_in_last_partial_chunk = (height % CHUNK_SIZE + 1) * work_in_single_header
         return running_total + work_in_last_partial_chunk
 
-    def can_connect(self, header: Optional[dict], *, check_height: bool = True) -> bool:
+    def _argentum_chainwork(self, height: int) -> int:
+        """argentum's chain work (GetBlockProof, from nBIP146Height: chain_work_of_block), added up from the block after
+        the last checkpoint to `height`. Every chain holds the same blocks up to the checkpoint, so this orders chains
+        as the node's totals from genesis do. Running totals are kept at the end of each group of 2016, by block hash.
+        Raises MissingPowContext when a header that a block's work reads (up to 100 below it) is not stored, and
+        NoArgentumRule below nBIP146Height (only without checkpoints)."""
+        net = constants.net
+        cp = net.max_checkpoint()
+        if height <= cp:
+            return 0
+        if cp + 1 < net.DIGISHIELD.start_height:  # nBIP146Height; below it other tiers apply, not built here
+            raise NoArgentumRule(cp + 1, "chain work")
+        at = self._argentum_reader(None, (), {})
+        end, ends = height - (height + 1) % CHUNK_SIZE, []  # the last end of a group at or below height
+        base, total = cp, 0
+        while end > cp:
+            known = _ARGENTUM_CHAINWORK_CACHE.get(self.get_hash(end))
+            if known is not None:
+                base, total = end, known
+                break
+            ends.append(end)
+            end -= CHUNK_SIZE
+        for end in reversed(ends):
+            total += self._argentum_work_between(at, base + 1, end)
+            _ARGENTUM_CHAINWORK_CACHE[self.get_hash(end)] = total
+            base = end
+        if base < height:  # not at a group end: add the blocks after it
+            total += self._argentum_work_between(at, base + 1, height)
+        return total
+
+    @staticmethod
+    def _argentum_work_between(at, first: int, last: int) -> int:
+        """The sum of chain_work_of_block for heights first to last; at(h) reads the headers."""
+        window = collections.deque(maxlen=argpow.PREV_WORK_DECAY_BLOCKS + 1)  # newest first
+        for h in range(max(0, first - argpow.PREV_WORK_DECAY_BLOCKS), first):
+            window.appendleft((argpow.algo_of(at(h)['version']), at(h)['bits']))
+        total = 0
+        for h in range(first, last + 1):
+            header = at(h)
+            window.appendleft((argpow.algo_of(header['version']), header['bits']))
+            total += argpow.chain_work_of_block(list(window))
+        return total
+
+    def can_connect(self, header: Optional[dict], *, check_height: bool = True, check_work: bool = True) -> bool:
+        """On argentum, MissingPowContext is raised, not False: the header may be fine, it cannot be judged yet."""
         if header is None:
             return False
         height = header['block_height']
@@ -766,22 +1014,36 @@ class Blockchain(Logger):
             return False
         if prev_hash != header.get('prev_block_hash'):
             return False
+        target = bits = None
+        if constants.net.DIFFICULTY_RULE != "bitcoin":
+            if constants.net.CHECK_POW and height > constants.net.max_checkpoint():
+                try:  # MissingPowContext goes up: cannot tell yet
+                    self.argentum_check_rules(header)
+                    bits = self.argentum_expected_bits(header)
+                except InvalidHeader:
+                    return False
+        else:
+            try:
+                target = self.get_target(height // CHUNK_SIZE - 1)
+            except MissingHeader:
+                return False
         try:
-            target = self.get_target(height // CHUNK_SIZE - 1)
-        except MissingHeader:
-            return False
-        try:
-            self.verify_header(header, prev_hash, target)
+            self.verify_header(header, prev_hash, target, argentum_bits=bits, check_work=check_work)
+        except argpow.ArgpowLibraryMissing:
+            raise  # cannot tell: not a reason to refuse the header
         except BaseException as e:
             return False
         return True
 
-    def connect_chunk(self, idx: int, data: bytes) -> bool:
+    def connect_chunk(self, idx: int, data: bytes, *, proofs: Mapping[int, bytes] = None) -> bool:
+        """proofs: merge-mining proofs by height, as they came from the server (the headers are stored without them)."""
         assert idx >= 0, idx
         try:
-            self.verify_chunk(idx, data)
+            self.verify_chunk(idx, data, proofs)
             self.save_chunk(idx, data)
             return True
+        except (MissingPowContext, argpow.ArgpowLibraryMissing):
+            raise  # cannot tell (yet): not a reason to refuse the chunk
         except BaseException as e:
             self.logger.info(f'verify_chunk idx {idx} failed: {repr(e)}')
             return False
@@ -792,6 +1054,7 @@ class Blockchain(Logger):
         n = self.height() // CHUNK_SIZE
         for index in range(n):
             h = self.get_hash((index+1) * CHUNK_SIZE -1)
-            target = self.get_target(index)
+            # argentum's list stores no target (a difficulty for each algorithm and block): 0, as checkpoints.json
+            target = 0 if constants.net.DIFFICULTY_RULE != "bitcoin" else self.get_target(index)
             cp.append((h, target))
         return cp

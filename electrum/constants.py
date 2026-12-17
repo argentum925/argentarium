@@ -28,6 +28,8 @@ import os
 import json
 from typing import Sequence, Tuple, Mapping, Type, List, Optional
 
+from .argpow import DigiShieldParams
+
 from .lntransport import LNPeerAddr
 from .util import inv_dict, all_subclasses, classproperty
 from . import bitcoin
@@ -82,12 +84,19 @@ class AbstractNet:
     XPUB_HEADERS: Mapping[str, int]
     XPUB_HEADERS_INV: Mapping[int, str]
     # argentum fork: per-network feature switches.
-    CHECK_POW: bool = True  # verify difficulty retargets and PoW of headers (Bitcoin-style, single algo)
+    CHECK_POW: bool = True  # verify difficulty and work of headers (Bitcoin's, or argentum's: DIFFICULTY_RULE)
     SEGWIT_ENABLED: bool = True  # chain accepts witness outputs (bech32 addresses, segwit seeds)
     HAS_FIAT_RATES: bool = True  # exchange-rate providers in exchange_rate.py quote this coin
     AUXPOW: bool = False  # merge-mined: servers may append auxpow data to headers
     KNOWN_BLOCK_HASHES: Mapping[int, str] = {}  # height -> hash; a header that differs is refused
     EQUIHASH_START_HEIGHT: Optional[int] = None  # first block that may have a 241-byte Equihash header
+    DIFFICULTY_RULE: str = "bitcoin"  # "bitcoin" (2016-block retarget), "digishield" or "easy" (argentum; DIGISHIELD)
+    DIGISHIELD: Optional[DigiShieldParams] = None  # argentum's difficulty values
+    AUXPOW_STRICT_CHAIN_ID_HEIGHT: int = 0x7FFFFFFF  # nStrictChainIdHeight: from it a proof's parent may not carry our ID
+    AUXPOW_CHAIN_ID: int = 0  # nAuxpowChainId; blocks carry it with the BIP9 top bit folded in (auxpow.strict_chain_id_field)
+    STRICT_ALGO_FIELD_HEIGHT: int = 0x7FFFFFFF  # nStrictAlgoFieldHeight: from it algorithm values 6 and 7 are refused
+    # nBlockSequentialAlgoRuleStart1, RuleStart2, MaxCount1, MaxCount2: blocks in a row of one algorithm. None: no limit
+    SEQUENTIAL_ALGO: Optional[Tuple[int, int, int, int]] = None
     HEADER_RECORD_SIZE: int = 80  # bytes per header in the headers file. Changing it makes old files unreadable.
     COIN_LIMIT: int = 21_000_000  # in whole coins
     BIP21_URI_SCHEME: str = "bitcoin"
@@ -308,7 +317,7 @@ class ArgentumMainnet(AbstractNet):
 
     NET_NAME = "argentum"
     TESTNET = False
-    CHECK_POW = False
+    CHECK_POW = True  # argentum's difficulty, header rules, work, merge-mining proofs and chain work
     SEGWIT_ENABLED = False
     HAS_FIAT_RATES = False
     AUXPOW = True
@@ -316,6 +325,13 @@ class ArgentumMainnet(AbstractNet):
     # algorithm value 7 means scrypt. The headers file has room for the longer headers from the start.
     EQUIHASH_START_HEIGHT = None
     HEADER_RECORD_SIZE = 241
+    DIFFICULTY_RULE = "digishield"
+    DIGISHIELD = DigiShieldParams(pow_limit=(1 << 256) - 1 >> 20, max_adjust_up=12, max_adjust_down=22,
+                                  local_adjustment=12, cap_easier_steps_at_pow_limit=False, start_height=2_977_000)
+    AUXPOW_STRICT_CHAIN_ID_HEIGHT = 7_650_000
+    AUXPOW_CHAIN_ID = 0x004A3
+    STRICT_ALGO_FIELD_HEIGHT = 7_650_000
+    SEQUENTIAL_ALGO = (1_930_000, 2_032_000, 3, 6)
     COIN_LIMIT = 47_000_000
     BIP21_URI_SCHEME = "argentum"
     OPENALIAS_PREFIX = "arg"  # never "btc": a Bitcoin P2SH address is also a valid address here
@@ -399,8 +415,15 @@ class ArgentumTestnet(ArgentumMainnet):
     NET_NAME = "argtestnet"
     _cached_default_servers = _cached_fallback_lnnodes = _cached_checkpoints = None  # not those of the parent class
     TESTNET = True
+    CHECK_POW = False  # off on testnet; set here, since it would inherit mainnet's True. Regtest inherits this
     KNOWN_BLOCK_HASHES = {}
     WIF_PREFIX = 0xef  # 239
+    DIGISHIELD = DigiShieldParams(pow_limit=(1 << 256) - 1 >> 16, max_adjust_up=12, max_adjust_down=22,
+                                  local_adjustment=12, cap_easier_steps_at_pow_limit=True, start_height=0,
+                                  allow_min_difficulty_blocks=True)
+    AUXPOW_STRICT_CHAIN_ID_HEIGHT = 0
+    STRICT_ALGO_FIELD_HEIGHT = 0
+    SEQUENTIAL_ALGO = (0, 1, 3, 6)
     ADDRTYPE_P2PKH = 88
     ADDRTYPE_P2SH = 188
     SEGWIT_HRP = "tag"
@@ -423,6 +446,15 @@ class ArgentumRegtest(ArgentumTestnet):
 
     NET_NAME = "argregtest"
     _cached_default_servers = _cached_fallback_lnnodes = _cached_checkpoints = None  # not those of the parent class
+    # argentum's regtest sets fEasyPow: every block has powLimit, no retarget. Only pow_limit is read.
+    DIFFICULTY_RULE = "easy"
+    DIGISHIELD = DigiShieldParams(pow_limit=(1 << 256) - 1 >> 1, max_adjust_up=12, max_adjust_down=4, local_adjustment=4,
+                                  cap_easier_steps_at_pow_limit=False, start_height=0, allow_min_difficulty_blocks=True)
+    AUXPOW_STRICT_CHAIN_ID_HEIGHT = 0x7FFFFFFF  # parked on argentum's regtest
+    AUXPOW_CHAIN_ID = 0x005A
+    STRICT_ALGO_FIELD_HEIGHT = 0x7FFFFFFF  # parked on argentum's regtest
+    # the node skips the rule on regtest (MineBlocksOnDemand) unless -enforcesequentialalgo is given
+    SEQUENTIAL_ALGO = None
     ADDRTYPE_P2PKH = 111
     ADDRTYPE_P2SH = 196
     SEGWIT_HRP = "agrt"

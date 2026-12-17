@@ -1,11 +1,18 @@
 import asyncio
 import base64
+import collections
+import dataclasses
 import importlib.util
 import json
+import logging
 import os
 import re
 import struct
+import subprocess
+import time
+import sys
 from types import SimpleNamespace
+from typing import Optional, Tuple
 from unittest import mock
 
 import aiorpcx
@@ -13,14 +20,14 @@ from aiorpcx.session import ExcessiveSessionCostError
 import dns.rrset
 import electrum_ecc as ecc
 
-from electrum import bip21, bip32, bitcoin, blockchain, constants, fee_policy, keystore, mnemonic, segwit_addr, util
+from electrum import argpow, auxpow, bip21, bip32, bitcoin, blockchain, constants, fee_policy, keystore, mnemonic, segwit_addr, util
 from electrum.bip39_recovery import account_discovery
 from electrum.bitcoin import COIN
 from electrum.blockchain import Blockchain, BlockchainManager, InvalidHeader, deserialize_header, hash_header, \
     hash_raw_header, pad_header
 from electrum.crypto import sha256d
 from electrum.fee_policy import FeePolicy
-from electrum.interface import _to_basic_header, Interface, PaddedRSTransport, RequestCorrupted, ServerAddr
+from electrum.interface import _to_basic_header, GracefulDisconnect, Interface, PaddedRSTransport, RequestCorrupted, ServerAddr
 from electrum.network import Network
 from electrum.simple_config import SimpleConfig
 from electrum.transaction import BCDataStream, PartialTransaction, PartialTxOutput, SerializationError, Transaction, parse_output, script_GetOp
@@ -73,6 +80,7 @@ class ArgentumTestCase(ElectrumTestCase):
     def setUp(self):
         super().setUp()
         self.NET.set_as_network()
+        blockchain._ARGENTUM_CHAINWORK_CACHE.clear()  # running totals by block hash: none from another test
 
     def tearDown(self):
         constants.BitcoinMainnet.set_as_network()
@@ -585,9 +593,13 @@ class TestArgentumAccountDetection(ArgentumTestCase):
 
 
 class EquihashNet(constants.ArgentumMainnet):
-    """Mainnet after the planned algorithm swap. The swap has no height yet, so this one is made up."""
+    """Mainnet after the planned algorithm swap. The swap has no height yet, so this one is made up, and so are its
+    headers: they carry no work, so the mining checks are off here (it would inherit mainnet's CHECK_POW True). These
+    tests are about the 241-byte records, Equihash headers and the download; the mining checks are tested on real
+    headers (TestArgentumDifficultyInChain and the classes after it)."""
     EQUIHASH_START_HEIGHT = 3
     KNOWN_BLOCK_HASHES = {}
+    CHECK_POW = False
     _cached_checkpoints = []
 
 
@@ -861,6 +873,1534 @@ class TestArgentumHeaderDownload(ArgentumTestCase):
         with self.assertRaises(aiorpcx.RPCError):
             await interface.get_block_headers(start_height=0, count=2016)
         self.assertEqual(1, session.send_request.call_count)
+
+
+class TestArgentumPowHashes(ArgentumTestCase):
+    # src/test/algo_hash_tests.cpp in argentum's source: one header, the hash of each algorithm
+    HEADER = (struct.pack("<I", 0x20000000)
+              + bytes.fromhex("00000000000000000001a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7")[::-1]
+              + bytes.fromhex("0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0")[::-1]
+              + struct.pack("<III", 1700000000, 0x1e0fffff, 2083236893))
+    KNOWN = {
+        argpow.SHA256D: "d842972bea31c6f4ff3c159a59d323d65628e9c1062183e669ba6b7f411408ed",
+        argpow.SCRYPT: "6f71ddb42cfade1560774e8f947c3bc21e1b3d074d4aa361be134955b608323c",
+        argpow.LYRA2RE2: "9d7ff4203fef8c671a1d2ea40216a2aef640182a50eb6581c5ed49e2e02c44b3",
+        argpow.GROESTL: "0b79af4e9f23e7b48c8dea87da82ca03147094af85a668d054058c20b8c6d583",
+        argpow.ARGON2D: "afe1902c0ca77b2962f209ba52eb297684714fb27456b0246cac2a84a667c487",
+        argpow.YESCRYPT: "f795207dcd74f57107f9afa0c8304bb4d60757ab7529024d35b2b4fcda45c499",
+    }
+    # Real mainnet blocks, one native (not merge-mined) block per algorithm. Source: the wallet's own headers file, synced
+    # from genesis and matched with all 3,695 checkpoints; picked and link-checked (sha256d of each = prev-hash of the
+    # next block). The nearest native sha256d block is far below the tip.
+    REAL = {
+        argpow.SCRYPT: (7_465_247, "0400df235e1c6a7f9ce29201ea83bb2dd42e552f5449e12e6db44aa8460d55f1d2b2f3bab3f9602d572ddfd6"
+                        "f1995eac8777b6fec9a96c21ba5931075e2d2c57bb5d42d150ec166b5d2f141b00586b6c"),
+        argpow.SHA256D: (6_938_767, "0402a324f735297c81fba3a9accef3744c69f6b3c3ff62f505dcfea58f7df39991c558c463d4cc50bd9c8abe"
+                         "479e5d2690e4410be0a26ed06e98cadd686a2662d99d2feebb7050688446611ab6063b38"),
+        argpow.LYRA2RE2: (7_472_636, "0404df237066360e90cc4cedb367202e06cd2c2fa5f6ca678cf3b4cd1373581a864a3f92a8f947bfa6ab7a24"
+                          "4a880fbcf1311fcaadf59c89af517453934affe9f9f96c284e7d1d6bcf63011d0440811d"),
+        argpow.GROESTL: (7_472_643, "0406df237b0ee4defd68468091dcde0a56c1f0f0632455bc0c163218040d30fd754ee141c92007504bebc4fe"
+                         "99ac71613ddb4c77935f9de13ff34a7c41aaeb323a8e97aca57e1d6b5bbd1d1bdbe3f8d1"),
+        argpow.YESCRYPT: (7_450_058, "040adf2384b6a4854a42ce47ee117aef900206d03025bad2a2c18c57b3de18a3939dffc09952c06f79fff247"
+                          "40b95cb7a1ebe7cc3e136150adf7d877499b1a013842f05ad2e80b6b5485011ed6666666"),
+        argpow.ARGON2D: (7_450_060, "0408df23e15e9e888a09460bc913d4f0f63f4dd388ab021d1505f427ad2a978d6d97ece6ff565dbedf6fd196"
+                         "b09dd36d26b65adbe9e32e7693b1669c8af6d68df169d347d7e80b6bfeee011e0002b838"),
+    }
+
+    def test_known_answers(self):
+        for algo, want in self.KNOWN.items():
+            with self.subTest(algo=argpow.ALGO_NAMES[algo]):
+                self.assertEqual(want, argpow.pow_hash(algo, self.HEADER)[::-1].hex())
+                # control: another nonce gives another hash
+                self.assertNotEqual(want, argpow.pow_hash(algo, self.HEADER[:-1] + b"\x00")[::-1].hex())
+        self.assertEqual(6, len({argpow.pow_hash(algo, self.HEADER) for algo in self.KNOWN}))
+
+    def test_real_blocks_meet_their_target(self):
+        for algo, (height, raw) in self.REAL.items():
+            with self.subTest(algo=argpow.ALGO_NAMES[algo]):
+                raw = bytes.fromhex(raw)
+                self.assertEqual(algo, argpow.algo_of(int.from_bytes(raw[:4], "little")))
+                target = Blockchain.bits_to_target(int.from_bytes(raw[72:76], "little"))
+                self.assertLessEqual(int.from_bytes(argpow.pow_hash(algo, raw), "little"), target)
+                broken = raw[:76] + bytes([raw[76] ^ 1]) + raw[77:]
+                self.assertGreater(int.from_bytes(argpow.pow_hash(algo, broken), "little"), target)
+
+    def test_real_blocks_cover_every_algorithm(self):
+        self.assertEqual(set(argpow.ALGO_NAMES), set(self.REAL))
+
+    def test_algo_of(self):
+        # argentum's GetAlgo (src/primitives/pureheader.cpp) over nVersion bits 9-11. These are the nVersion VALUES
+        # (scrypt 0, sha256d 1), not argentum's ALGO_* enum (sha256d 0, scrypt 1). Values 6 and 7 have no case: scrypt.
+        for value, algo in [(0, argpow.SCRYPT), (1, argpow.SHA256D), (2, argpow.LYRA2RE2), (3, argpow.GROESTL),
+                            (4, argpow.ARGON2D), (5, argpow.YESCRYPT), (6, argpow.SCRYPT), (7, argpow.SCRYPT)]:
+            with self.subTest(value=value):
+                self.assertEqual(algo, argpow.algo_of(value << 9))
+                # the other fields do not count: merge-mining bit 8, chain ID, BIP9 bits, low bits
+                self.assertEqual(algo, argpow.algo_of(value << 9 | 0x20000000 | 0x00df0000 | 0x100 | 0xff | 0xf000))
+
+    def test_self_test(self):
+        argpow.self_test()  # the real library
+        wrong = mock.Mock()
+        wrong.argpow_hash.return_value = 0  # leaves the output zero: a wrong hash
+        with mock.patch.object(argpow, "_lib", wrong):
+            with self.assertRaises(argpow.ArgpowWrongHash):
+                argpow.self_test()
+        failing = mock.Mock()
+        failing.argpow_hash.return_value = -1
+        with mock.patch.object(argpow, "_lib", failing):
+            with self.assertRaises(ValueError):
+                argpow.pow_hash(argpow.GROESTL, self.HEADER)
+        # the module keeps its own copy of the known answers: it must equal argentum's, kept here
+        self.assertEqual(self.KNOWN, argpow.KNOWN_ANSWERS)
+        self.assertEqual(self.HEADER, argpow.KNOWN_ANSWER_HEADER)
+
+    def test_build_check_uses_only_the_named_file(self):
+        # contrib/argpow/build.sh runs argpow.py on the library it just built. It must not fall back to another copy.
+        def check(path):
+            return subprocess.run([sys.executable, "-I", "-B", argpow.__file__, path], capture_output=True, text=True)
+        good = os.path.join(os.path.dirname(argpow.__file__), "libargpow.so")
+        r = check(good)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("6 of 6 known answers", r.stdout)
+        r = check("/nonexistent/libargpow.so")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("ArgpowLibraryMissing", r.stderr)
+
+    def test_environment_names_the_library_first(self):
+        # no module reload: a reload makes new classes, and objects made from the old ones (constants.py) stop comparing equal
+        with mock.patch.dict(os.environ, {"ELECTRUM_ARGPOW_LIBRARY": "/somewhere/libargpow.so"}):
+            self.assertEqual("/somewhere/libargpow.so", argpow._default_library_paths()[0])
+        with mock.patch.dict(os.environ, {}):
+            os.environ.pop("ELECTRUM_ARGPOW_LIBRARY", None)
+            self.assertEqual(os.path.join(os.path.dirname(argpow.__file__), "libargpow.so"),
+                             argpow._default_library_paths()[0])
+
+    def test_refuses_what_it_cannot_hash(self):
+        with self.assertRaises(ValueError):
+            argpow.pow_hash(6, self.HEADER)  # verushash: reserved, not decoded
+        with self.assertRaises(ValueError):
+            argpow.pow_hash(argpow.SCRYPT, self.HEADER[:79])
+
+    def test_missing_library_is_an_error(self):
+        with mock.patch.object(argpow, "_lib", None), \
+                mock.patch.object(argpow, "LIBRARY_PATHS", ["/nonexistent/libargpow.so"]):
+            with self.assertRaises(argpow.ArgpowLibraryMissing):
+                argpow.pow_hash(argpow.LYRA2RE2, self.HEADER)
+            self.assertTrue(argpow.pow_hash(argpow.SHA256D, self.HEADER))  # these need no library
+
+
+class TestArgentumPowHashThreads(ArgentumTestCase):
+    """Before hashing runs on several threads: the hashes of libargpow give the same results
+    when called from several threads at once. ctypes releases the GIL during the call, so the C code runs in parallel;
+    shared buffers or other global state in one of the hashes would give wrong results here."""
+
+    def test_eight_threads_agree_with_one(self):
+        import concurrent.futures
+        import random
+        by_algo = collections.defaultdict(list)
+        for raw in TestArgentumDigiShield.real_headers():
+            algo = argpow.algo_of(int.from_bytes(raw[:4], "little"))
+            if len(by_algo[algo]) < 50:
+                by_algo[algo].append(raw)
+        self.assertEqual(set(argpow.ALGO_NAMES), set(by_algo))
+        jobs = [(algo, raw) for algo, raws in by_algo.items() for raw in raws]  # 300 real headers, 50 per algorithm
+        want = {job: argpow.pow_hash(*job) for job in jobs}  # one thread
+        self.assertEqual(len(jobs), len(set(want.values())))  # all different: a mix-up would show
+
+        def worker(seed):
+            order = jobs[:]
+            random.Random(seed).shuffle(order)
+            return {job: argpow.pow_hash(*job) for job in order}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(worker, range(8)))
+        for got in results:
+            self.assertEqual(want, got)
+
+
+class TestArgentumDigiShield(ArgentumTestCase):
+    # argentum's difficulty rule since block 2,977,000: src/pow.cpp DigiShield.
+    # Real headers 7,447,104 to 7,451,119: the group below checkpoint 7,449,119 and 2,000 blocks after it (written and
+    # checked against the checkpoint).
+    FIRST, CHECKPOINT = 7_447_104, 7_449_119
+    # Made-up cases, expected bits from argentum's own DigiShield and arith_uint256 compiled unchanged
+    # (the same code gives the real bits of all 2,000 blocks above):
+    # (prev algo bits or None, prev algo height, last height, mtp last, mtp first, powLimit shift, up, down, local, cap)
+    ORACLE = [
+        ((0x1e0fffff, 81501, 200000, 13176, 0, 20, 12, 22, 12, False), 0x1e01ef75),  # 256-bit overflow, gap 118,504
+        ((0x1e0fffff, 81500, 200000, 13176, 0, 20, 12, 22, 12, False), 0x1e022ae9),  # gap 118,505
+        ((0x1e0fffff, 81499, 200000, 13176, 0, 20, 12, 22, 12, False), 0x1e026d80),  # gap 118,506
+        ((0x1e0fffff, 705, 1000, 13176, 0, 16, 12, 22, 12, True), 0x1f00ffff),  # testnet cap
+        # powLimit 2^256 - 1 (shift 0): the timespan multiply passes 2^256 and its mask decides the result
+        ((0x2100ffff, 999, 1000, 10100, 10000, 0, 12, 22, 12, False), 0x1f0eddcd),
+        ((0x1e0fffff, 198290, 200000, 13176, 0, 16, 12, 22, 12, True), 0x1f00ffff),  # cap matters: 0x1e3e4873 without
+        ((None, 0, 1000, 5000, 0, 20, 12, 22, 12, False), 0x1e0fffff),  # no earlier block of the algorithm
+        ((0x1b7fffff, 995, 1000, 2699, 0, 20, 12, 22, 12, False), 0x1b7fffff),  # int64 division toward zero
+        ((0x1e0fffff, 990, 1000, 13176, 0, 20, 12, 22, 12, False), 0x1e0fffff),  # clamped to powLimit
+    ]
+
+    @classmethod
+    def real_headers(cls):
+        path = os.path.join(os.path.dirname(__file__), "argentum_headers_7447104.bin")
+        with open(path, "rb") as f:
+            data = f.read()
+        return [data[i:i + 80] for i in range(0, len(data), 80)]
+
+    def test_params_are_argentums(self):
+        # src/kernel/chainparams.cpp: powLimit, nMaxAdjustUpV2, nMaxAdjustDown, nLocalDifficultyAdjustment,
+        # fCapEasierStepsAtPowLimit (default false, testnet true), nPowTargetSpacingV2, nAveragingInterval, NUM_ALGOS2
+        m, t = constants.ArgentumMainnet.DIGISHIELD, constants.ArgentumTestnet.DIGISHIELD
+        self.assertEqual(argpow.DigiShieldParams(pow_limit=(1 << 256) - 1 >> 20, max_adjust_up=12, max_adjust_down=22,
+                                                 local_adjustment=12, cap_easier_steps_at_pow_limit=False,
+                                                 start_height=2_977_000), m)
+        self.assertEqual(argpow.DigiShieldParams(pow_limit=(1 << 256) - 1 >> 16, max_adjust_up=12, max_adjust_down=22,
+                                                 local_adjustment=12, cap_easier_steps_at_pow_limit=True,
+                                                 start_height=0, allow_min_difficulty_blocks=True), t)
+        self.assertEqual((45, 10, 6), (m.spacing, m.averaging_interval, m.n_algos))
+        self.assertEqual((45, 10, 6), (t.spacing, t.averaging_interval, t.n_algos))
+        # nBIP146Height (DigiShield from the block after it), fPowAllowMinDifficultyBlocks, nTargetSpacing
+        self.assertEqual((2_977_000, False, 45), (m.start_height, m.allow_min_difficulty_blocks, m.target_spacing))
+        self.assertEqual((0, True, 45), (t.start_height, t.allow_min_difficulty_blocks, t.target_spacing))
+        self.assertEqual(("digishield", "digishield", "easy", "bitcoin"),
+                         (constants.ArgentumMainnet.DIFFICULTY_RULE, constants.ArgentumTestnet.DIFFICULTY_RULE,
+                          constants.ArgentumRegtest.DIFFICULTY_RULE, constants.BitcoinMainnet.DIFFICULTY_RULE))
+        # regtest sets fEasyPow: every block has powLimit, ~0 >> 1; not testnet's rule
+        self.assertEqual((1 << 256) - 1 >> 1, constants.ArgentumRegtest.DIGISHIELD.pow_limit)
+
+    def test_real_blocks_after_the_checkpoint(self):
+        # This test gathers the inputs itself (median times, last block of the algorithm) from real headers, so it
+        # proves the arithmetic of argpow.digishield_bits, not the wallet's gathering (tested with blockchain.py).
+        H = self.real_headers()
+        V = [int.from_bytes(h[:4], "little") for h in H]
+        T = [int.from_bytes(h[68:72], "little") for h in H]
+        B = [int.from_bytes(h[72:76], "little") for h in H]
+        last = {}
+        for i in range(self.CHECKPOINT - self.FIRST + 1):
+            last[argpow.algo_of(V[i])] = i
+        checked = 0
+        for i in range(self.CHECKPOINT - self.FIRST + 1, len(H)):
+            algo, p = argpow.algo_of(V[i]), i - 1
+            got = argpow.digishield_bits(
+                constants.ArgentumMainnet.DIGISHIELD, last_height=self.FIRST + p,
+                mtp_last=argpow.median_time_past(T[p - 10:p + 1]), mtp_first=argpow.median_time_past(T[p - 70:p - 59]),
+                prev_algo=(self.FIRST + last[algo], B[last[algo]]))
+            self.assertEqual(B[i], got, f"block {self.FIRST + i}")
+            last[algo] = i
+            checked += 1
+        self.assertEqual(2000, checked)
+
+    def test_oracle_cases(self):
+        for (bits, ph, lh, ml, mf, shift, up, down, loc, cap), want in self.ORACLE:
+            with self.subTest(prev=ph, last=lh, shift=shift):
+                params = argpow.DigiShieldParams(pow_limit=(1 << 256) - 1 >> shift, max_adjust_up=up,
+                                                 max_adjust_down=down, local_adjustment=loc,
+                                                 cap_easier_steps_at_pow_limit=cap)
+                prev = None if bits is None else (ph, bits)
+                self.assertEqual(want, argpow.digishield_bits(params, last_height=lh, mtp_last=ml, mtp_first=mf,
+                                                              prev_algo=prev))
+
+    def test_no_block_60_below(self):
+        # pindexFirst == nullptr (fewer than 60 blocks below the last): powLimit
+        params = constants.ArgentumTestnet.DIGISHIELD
+        self.assertEqual(argpow.get_compact(params.pow_limit),
+                         argpow.digishield_bits(params, last_height=59, mtp_last=100, mtp_first=None,
+                                                prev_algo=(50, 0x1d00ffff)))
+
+    def test_compact(self):
+        # argentum's arith_uint256 SetCompact and GetCompact, compared with the wallet's Bitcoin Core copies on real bits
+        for h in self.real_headers()[::97]:
+            bits = int.from_bytes(h[72:76], "little")
+            target = argpow.set_compact(bits)
+            self.assertEqual(Blockchain.bits_to_target(bits), target)
+            self.assertEqual(bits, argpow.get_compact(target))
+            self.assertEqual(Blockchain.target_to_bits(target + 12345), argpow.get_compact(target + 12345))
+        self.assertEqual(0x12345600, argpow.set_compact(0x04923456))  # the sign bit is dropped, as SetCompact
+        self.assertEqual(0, argpow.set_compact(0x23123456))  # shifted past 256 bits: nothing left, as SetCompact
+        self.assertEqual(0, argpow.set_compact(0x01003456))  # size 1: the word shifted right by 16
+        self.assertEqual(0x12, argpow.set_compact(0x01123456))
+
+    def test_median_time_past(self):
+        # src/chain.h GetMedianTimePast: up to 11 times, sorted, element count / 2
+        self.assertEqual(6, argpow.median_time_past([11, 1, 10, 2, 9, 3, 8, 4, 7, 5, 6]))
+        self.assertEqual(3, argpow.median_time_past([5, 1, 3, 2]))  # fewer than 11 (near genesis): index 2 of 4
+        self.assertEqual(7, argpow.median_time_past([7]))
+        with self.assertRaises(ValueError):
+            argpow.median_time_past(list(range(12)))
+        with self.assertRaises(ValueError):
+            argpow.median_time_past([])
+
+
+class ArgentumChainCase(ArgentumTestCase):
+    """A mainnet chain with CHECK_POW on, the real headers from TestArgentumDigiShield.FIRST, their real merge-mining
+    proofs, and blockchain.check_auxpow_work wrapped by a spy that calls it. Holds no tests."""
+    FIRST, CHECKPOINT = TestArgentumDigiShield.FIRST, TestArgentumDigiShield.CHECKPOINT
+    GROUP, AFTER = 3694, 3695  # chunk index of the group below the checkpoint, and of the blocks after it
+    REAL_AUXPOW_CHECK = staticmethod(blockchain.check_auxpow_work)  # taken before setUp replaces it
+
+    def setUp(self):
+        super().setUp()
+        self.raws = TestArgentumDigiShield.real_headers()
+        self.auxpow_calls = []
+        self.proofs = {h: proof for h, (header, proof) in TestArgentumAuxPow.real_proofs().items()}
+        real_check = blockchain.check_auxpow_work
+
+        def spy(header):
+            self.auxpow_calls.append(header)
+            return real_check(header)
+        patches = [mock.patch.object(blockchain, "check_auxpow_work", spy)]  # CHECK_POW: mainnet's own value
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.chain = BlockchainManager.from_config(SimpleConfig({'electrum_path': self.electrum_path})).get_best_chain()
+
+    def data(self, first, last, change=None):
+        """Padded records of real heights first..last; change(height, bytearray) may alter one."""
+        out = b""
+        for height in range(first, last + 1):
+            raw = bytearray(self.raws[height - self.FIRST])
+            if change:
+                change(height, raw)
+            out += pad_header(bytes(raw))
+        return out
+
+    def connect_after(self, data, proofs=True):
+        return self.chain.connect_chunk(self.AFTER, data, proofs=self.proofs if proofs else None)
+
+    def verify_after(self, data):
+        return self.chain.verify_chunk(self.AFTER, data, self.proofs)
+
+    def store_group(self):
+        self.assertEqual(self.CHECKPOINT, self.chain.height())
+        self.assertTrue(self.chain.connect_chunk(self.GROUP, self.data(self.FIRST, self.CHECKPOINT)))
+
+class TestArgentumDifficultyInChain(ArgentumChainCase):
+    """The difficulty rule through the wallet's own entries: connect_chunk, verify_chunk, can_connect, and
+    Blockchain.argentum_expected_bits reading the stored chain. Real mainnet headers (TestArgentumDigiShield.FIRST on).
+    Merge-mined headers come with their real proofs (TestArgentumAuxPow.real_proofs) and get the real check;
+    blockchain.check_auxpow_work is wrapped by a spy that calls it and records which headers reached it."""
+
+    def test_the_group_below_the_checkpoint_is_proven_by_the_checkpoints(self):
+        # no bits and no work are checked there: the hash links to the checkpoints at both ends are the proof
+        self.store_group()
+        self.assertEqual([], self.auxpow_calls)
+        def other_time(height, raw):
+            if height == self.FIRST + 5:
+                raw[68] ^= 1
+        self.assertFalse(self.chain.connect_chunk(self.GROUP, self.data(self.FIRST, self.CHECKPOINT, other_time)))
+
+    def test_real_blocks_after_the_checkpoint(self):
+        self.store_group()
+        last = self.FIRST + len(self.raws) - 1
+        self.assertTrue(self.connect_after(self.data(self.CHECKPOINT + 1, last)))
+        self.assertEqual(last, self.chain.height())
+        merge_mined = [h for h in range(self.CHECKPOINT + 1, last + 1)
+                       if int.from_bytes(self.raws[h - self.FIRST][:4], "little") & blockchain.AUXPOW_VERSION_BIT]
+        self.assertEqual(merge_mined, [header['block_height'] for header in self.auxpow_calls])
+        self.assertEqual(636, len(merge_mined))
+
+    def test_wrong_bits_are_refused(self):
+        self.store_group()
+        last = self.FIRST + len(self.raws) - 1
+        heights = {self.CHECKPOINT + 1: "first after the checkpoint", self.CHECKPOINT + 2: "second",
+                   self.CHECKPOINT + 70: "first whose medians are all above", self.CHECKPOINT + 1500: "late"}
+        mm = next(h for h in range(self.CHECKPOINT + 1, last)
+                  if int.from_bytes(self.raws[h - self.FIRST][:4], "little") & blockchain.AUXPOW_VERSION_BIT)
+        heights[mm] = "merge-mined"
+        for bad, why in heights.items():
+            def wrong_bits(height, raw):
+                if height == bad:
+                    raw[72] ^= 1  # lowest byte of nBits: another, still valid, target
+            with self.subTest(why):
+                with self.assertRaisesRegex(InvalidHeader, "bits mismatch"):
+                    self.verify_after(self.data(self.CHECKPOINT + 1, bad, wrong_bits))
+                self.assertFalse(self.connect_after(self.data(self.CHECKPOINT + 1, bad, wrong_bits)))
+                self.assertEqual(self.CHECKPOINT, self.chain.height())
+
+    def test_merge_mined_without_proof_is_refused(self):
+        self.store_group()
+        mm = next(h for h in range(self.CHECKPOINT + 1, self.CHECKPOINT + 100) if h in self.proofs)
+        with self.assertRaisesRegex(InvalidHeader, "without its merge-mining proof"):
+            self.chain.verify_chunk(self.AFTER, self.data(self.CHECKPOINT + 1, mm))
+        self.assertFalse(self.connect_after(self.data(self.CHECKPOINT + 1, mm), proofs=False))
+        self.assertEqual(self.CHECKPOINT, self.chain.height())
+        self.assertTrue(self.connect_after(self.data(self.CHECKPOINT + 1, mm)))  # control: with the proofs
+        header = deserialize_header(self.raws[mm + 1 - self.FIRST], mm + 1)
+        nxt = next(h for h in range(mm + 1, mm + 100) if h in self.proofs)
+        for h in range(mm + 1, nxt):
+            self.assertTrue(self.chain.can_connect(deserialize_header(self.raws[h - self.FIRST], h)))
+            self.chain.save_header(deserialize_header(self.raws[h - self.FIRST], h))
+        bare = deserialize_header(self.raws[nxt - self.FIRST], nxt)
+        self.assertFalse(self.chain.can_connect(bare))  # one by one, without its proof
+        self.assertTrue(self.chain.can_connect({**bare, 'auxpow_proof': self.proofs[nxt]}))
+
+    def test_wrong_proof_is_refused(self):
+        self.store_group()
+        mm = next(h for h in range(self.CHECKPOINT + 1, self.CHECKPOINT + 100) if h in self.proofs)
+        proof = bytearray(self.proofs[mm])
+        proof[-1] ^= 1  # the parent's nonce
+        self.proofs[mm] = bytes(proof)
+        with self.assertRaisesRegex(InvalidHeader, "merge-mining proof"):
+            self.verify_after(self.data(self.CHECKPOINT + 1, mm))
+
+    def test_native_work_is_checked(self):
+        self.store_group()
+        native = next(h for h in range(self.CHECKPOINT + 1, self.CHECKPOINT + 100)
+                      if not int.from_bytes(self.raws[h - self.FIRST][:4], "little") & blockchain.AUXPOW_VERSION_BIT)
+        def other_nonce(height, raw):
+            if height == native:
+                raw[76] ^= 1
+        with self.assertRaisesRegex(InvalidHeader, "insufficient proof of work"):
+            self.verify_after(self.data(self.CHECKPOINT + 1, native, other_nonce))
+
+    def test_one_by_one(self):
+        self.store_group()
+        for height in range(self.CHECKPOINT + 1, self.CHECKPOINT + 301):
+            header = deserialize_header(self.raws[height - self.FIRST], height)
+            if height in self.proofs:
+                header['auxpow_proof'] = self.proofs[height]
+            wrong = {**header, 'bits': header['bits'] ^ 1}
+            self.assertFalse(self.chain.can_connect(wrong), height)
+            self.assertTrue(self.chain.can_connect(header), height)
+            self.chain.save_header(header)
+        self.assertEqual(self.CHECKPOINT + 300, self.chain.height())
+
+    def test_missing_group_is_not_invalid(self):
+        # without the group below the checkpoint the wallet cannot tell: that is no reason to refuse, nor powLimit
+        header = deserialize_header(self.raws[self.CHECKPOINT + 1 - self.FIRST], self.CHECKPOINT + 1)
+        with self.assertRaises(blockchain.MissingPowContext):
+            self.chain.can_connect(header)
+        with self.assertRaises(blockchain.MissingPowContext):
+            self.connect_after(self.data(self.CHECKPOINT + 1, self.CHECKPOINT + 10))
+        self.assertEqual(self.CHECKPOINT, self.chain.height())
+        # and at start: the headers file after the checkpoint is kept, not deleted, when the group is missing
+        with mock.patch.object(constants.ArgentumMainnet, "CHECK_POW", False):
+            self.chain.save_header(header)
+        self.assertEqual(self.CHECKPOINT + 1, BlockchainManager.from_config(
+            SimpleConfig({'electrum_path': self.electrum_path})).get_best_chain().height())
+
+    def test_restart_keeps_a_stored_merge_mined_header(self):
+        # at start the header after the checkpoint is checked again; stored headers keep no merge-mining proof, so that
+        # check must not ask for the work. The real check_auxpow_work refuses a merge-mined header without its proof,
+        # and a stored header has none.
+        self.store_group()
+        header = deserialize_header(self.raws[self.CHECKPOINT + 1 - self.FIRST], self.CHECKPOINT + 1)
+        self.assertTrue(header['version'] & blockchain.AUXPOW_VERSION_BIT)  # 7,449,120 is merge-mined
+        self.chain.save_header(header)
+        with mock.patch.object(blockchain, "check_auxpow_work", self.REAL_AUXPOW_CHECK):
+            with self.assertRaises(InvalidHeader):  # control: the real check refuses it
+                blockchain.check_auxpow_work(header)
+            self.assertEqual(self.CHECKPOINT + 1, BlockchainManager.from_config(
+                SimpleConfig({'electrum_path': self.electrum_path})).get_best_chain().height())
+
+    def test_restart_keeps_a_fork_that_cannot_be_checked_yet(self):
+        # a fork whose first header cannot be judged without the group below the checkpoint is kept, not deleted
+        real = deserialize_header(self.raws[self.CHECKPOINT + 1 - self.FIRST], self.CHECKPOINT + 1)
+        other = {**real, 'timestamp': real['timestamp'] + 1}
+        with mock.patch.object(constants.ArgentumMainnet, "CHECK_POW", False):
+            self.chain.save_header(other)
+            fork = self.chain.fork(real)
+        manager = BlockchainManager.from_config(SimpleConfig({'electrum_path': self.electrum_path}))
+        self.assertIn(fork.get_id(), manager.blockchains)
+        self.assertEqual(2, len(manager.blockchains))
+
+    def test_missing_hash_library_is_not_invalid(self):
+        # without libargpow four algorithms cannot be checked: the wallet must stop, not call the headers invalid
+        self.store_group()
+        header = deserialize_header(self.raws[self.CHECKPOINT + 1 - self.FIRST], self.CHECKPOINT + 1)
+        native = next(h for h in range(self.CHECKPOINT + 1, self.CHECKPOINT + 100)
+                      if not int.from_bytes(self.raws[h - self.FIRST][:4], "little") & blockchain.AUXPOW_VERSION_BIT
+                      and argpow.algo_of(int.from_bytes(self.raws[h - self.FIRST][:4], "little")) >= argpow.LYRA2RE2)
+        with mock.patch.object(argpow, "_lib", None), \
+                mock.patch.object(argpow, "LIBRARY_PATHS", ["/nonexistent/libargpow.so"]):
+            with self.assertRaises(argpow.ArgpowLibraryMissing):
+                self.connect_after(self.data(self.CHECKPOINT + 1, native))
+            self.assertEqual(self.CHECKPOINT, self.chain.height())
+            self.assertTrue(self.connect_after(self.data(self.CHECKPOINT + 1, native - 1)))
+            native_header = deserialize_header(self.raws[native - self.FIRST], native)
+            with self.assertRaises(argpow.ArgpowLibraryMissing):
+                self.chain.can_connect(native_header)
+
+    def test_no_target_per_group(self):
+        # argentum has no target per group of 2016: get_target must not hand out Bitcoin's retarget when the check is on
+        self.store_group()
+        for index in (self.GROUP, self.AFTER):
+            with self.subTest(index=index):
+                with self.assertRaises(NotImplementedError):
+                    self.chain.get_target(index)
+        with mock.patch.object(constants.ArgentumMainnet, "CHECK_POW", False):
+            self.assertEqual(0, self.chain.get_target(self.AFTER))  # check off: the stand-in stays
+
+    def test_checkpoint_export_writes_target_zero(self):
+        # the export (network.py, export_checkpoints) reaches get_target for every group above the last checkpoint.
+        # Made-up groups under a short checkpoint list: the real headers end 16 blocks short of a full group.
+        raws = [GENESIS_HEADER] + make_chain(constants.net.GENESIS, 1, [V_SHA256D] * (3 * 2016 - 1))
+        net = type('Short', (constants.ArgentumMainnet,), {
+            'KNOWN_BLOCK_HASHES': {}, '_cached_checkpoints': [(block_id(raws[2015]), 0)], 'CHECK_POW': True})
+        net.set_as_network()
+        path = os.path.join(self.electrum_path, "short")
+        chain = BlockchainManager.from_config(SimpleConfig({'electrum_path': path})).get_best_chain()
+        with mock.patch.object(net, "CHECK_POW", False):
+            for index in (1, 2):
+                self.assertTrue(chain.connect_chunk(index, b"".join(
+                    pad_header(raw) for raw in raws[index * 2016:(index + 1) * 2016])))
+        self.assertEqual(3 * 2016 - 1, chain.height())
+        # upstream exports groups 0 to height // 2016 - 1; group 1 is above the last checkpoint, so it takes get_target's
+        # computed branch (before this fix it carried Bitcoin's retarget there)
+        self.assertEqual([(block_id(raws[i * 2016 + 2015]), 0) for i in range(2)], chain.get_checkpoints())
+
+    def test_chain_work_is_argentums_not_bitcoins(self):
+        # with the check on, argentum's own chain work (TestArgentumChainWork); Bitcoin's formula never
+        # stands in for it (get_target refuses on argentum, test_no_target_per_group)
+        self.store_group()
+        self.assertEqual(0, self.chain.get_chainwork())  # counted from the block after the checkpoint
+        self.assertTrue(self.connect_after(self.data(self.CHECKPOINT + 1, self.CHECKPOINT + 60)))
+        self.assertEqual(TestArgentumChainWork.SUM_TO_60, self.chain.get_chainwork())
+        with mock.patch.object(constants.ArgentumMainnet, "CHECK_POW", False):
+            self.assertEqual(self.CHECKPOINT + 60, self.chain.get_chainwork())  # check off (testnet): the length
+
+    # A chunk is never judged against another branch in the file: verify_chunk compares each header with one stored at
+    # its height. The heights of a chunk in flight are not stored, so a gather that read the file there would raise
+    # MissingPowContext and fail test_real_blocks_after_the_checkpoint.
+
+
+class TestArgentumPaymentProof(ArgentumChainCase):
+    """A server's proof that a payment is in a block, through verifier.SPV._request_and_verify_single_proof, on the real
+    chain after the checkpoint (stored by connect_chunk with every check on). The proof is real: the transaction at
+    position 2 of block 7,449,147 and its merkle branch, from an argentum ElectrumX server (public chain data), checked
+    against the header's merkle root. Stand-ins: the server's answer (interface.get_merkle_for_transaction), the lock, and the
+    wallet object that records a verified payment. The verification and the header read are the wallet's own."""
+    HEIGHT, POS = 7_449_147, 2
+    TXID = "fa3b4cf29d317360adb16ac64ccf5c0e2a978def34dea0b0912612e0c5e1a26e"
+    BRANCH = ["ec05a2d03aea6b41296a09ae1c481bd89c1b45ef2536d80f6728af0378e264bc",
+              "3f7af7cc7a0e216efd0a76207c78dbb13d7fed871a8ea33d97a09ade5fb6e7f2",
+              "3c2b1dc1ba45924d433458d676e5f0221049f70f872391acbe49cbece145d460"]
+
+    def setUp(self):
+        super().setUp()
+        self.store_group()
+        self.assertTrue(self.connect_after(self.data(self.CHECKPOINT + 1, self.HEIGHT + 5)))
+
+    async def check(self, *, txid=None, pos=None, branch=None, height=None):
+        """The server answers with this proof; returns the payments the wallet was told are verified."""
+        from electrum import verifier
+        txid = txid or self.TXID
+        proof = {'block_height': height or self.HEIGHT, 'pos': self.POS if pos is None else pos,
+                 'merkle': self.BRANCH if branch is None else branch}
+        verified = []
+        spv = verifier.SPV.__new__(verifier.SPV)
+        spv.logger = logging.getLogger("test")
+
+        async def get_merkle_for_transaction(tx_hash, tx_height):
+            return proof
+
+        class Lock:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+        chain = self.chain
+        spv.interface = SimpleNamespace(get_merkle_for_transaction=get_merkle_for_transaction)
+        spv.network = SimpleNamespace(bhi_lock=lambda priority: Lock(), blockchain=lambda: chain,
+                                      config=SimpleNamespace(NETWORK_SKIPMERKLECHECK=False))
+        spv.wallet = SimpleNamespace(add_verified_tx=lambda tx_hash, info: verified.append((tx_hash, info)))
+        spv._requests_sent = spv._requests_answered = 0
+        spv._network_request_semaphore = asyncio.Semaphore(1)
+        spv.requested_merkle, spv.merkle_roots = {txid}, {}
+        await spv._request_and_verify_single_proof(txid, self.HEIGHT)
+        return verified
+
+    async def test_real_proof(self):
+        verified = await self.check()
+        self.assertEqual([self.TXID], [tx_hash for tx_hash, info in verified])
+        info = verified[0][1]
+        self.assertEqual((self.HEIGHT, self.POS), (info._height, info.txpos))  # height() needs a confirmation count
+        self.assertEqual(self.chain.get_hash(self.HEIGHT), info.header_hash)
+
+    async def test_false_proofs(self):
+        other = self.BRANCH[0][:-1] + ("0" if self.BRANCH[0][-1] != "0" else "1")
+        cases = {
+            "another payment": dict(txid="ab" * 32),
+            "another position": dict(pos=self.POS + 1),
+            "a changed branch": dict(branch=[other] + self.BRANCH[1:]),
+            "a shorter branch": dict(branch=self.BRANCH[:-1]),
+            "another block": dict(height=self.HEIGHT + 1),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                with self.assertRaisesRegex(GracefulDisconnect, "merkle verification failed"):
+                    await self.check(**change)
+
+
+class TestArgentumChainWork(ArgentumChainCase):
+    """Argentum's chain work (src/chain.cpp GetGeometricMeanPrevWork2, from nBIP146Height), added up from the
+    block after the last checkpoint. Expected values: MEASURED by argentum's own code, cut out of chain.cpp and
+    arith_uint256.cpp unchanged and compiled, run once on these inputs; here they are constants. The wallet's chain work
+    was also compared with that code on every real block from nBIP146Height to the tip of a synced headers file."""
+    # the oracle on the 2,000 real blocks after the checkpoint
+    WORK = {7_449_120: 0x796437af4e00, 7_449_121: 0x78961d4e4300, 7_449_219: 0x4a57a533d900, 7_451_119: 0xac4ba7f1c000}
+    SUM_2000 = 0x342431a3fda5d00
+    SUM_TO_60 = 0x19c7ddf54a9e00  # 7,449,120 to 7,449,179
+
+    def window(self, blocks):
+        """(version, bits) oldest first -> the window chain_work_of_block takes (algorithm, bits), newest first. Not cut
+        to 101: the function itself must look no further than 100 back."""
+        return [(argpow.algo_of(v), b) for v, b in reversed(blocks)]
+
+    def test_vectors(self):
+        v = {a: 0x24A30004 | a << 9 for a in range(6)}
+        cases = {  # the oracle's value for the last block of each made-up sequence
+            "target 1, the decay multiply wraps at 2^256": ([(v[a % 6], 0x03000001) for a in range(12)],
+                                                            0x66666666666666666666666666666666666666666600),
+            "own bits invalid (negative): no work": ([(v[a % 6], 0x1c00ffff) for a in range(20)] + [(v[0], 0x04800001)], 0),
+            "another algorithm 99 back still counts": ([(v[1], 0x1b0404cb)] + [(v[0], 0x1c00ffff)] * 99, 0x256500),
+            "100 back it does not": ([(v[1], 0x1b0404cb)] + [(v[0], 0x1c00ffff)] * 100, 0x6500),
+            "101 back: outside the walk": ([(v[1], 0x1b0404cb)] + [(v[0], 0x1c00ffff)] * 101, 0x6500),
+            "one factor: still the 6th root": ([(v[3], 0x1d00ffff)], 0x2800),
+        }
+        for name, (blocks, want) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(want, argpow.chain_work_of_block(self.window(blocks)))
+
+    def test_sum_reaches_99_back_from_the_first_block(self):
+        # Blockchain._argentum_work_between fills its window below the first block it adds: sha256d 99 back must count
+        v = {a: 0x24A30004 | a << 9 for a in range(6)}
+        blocks = [(v[1], 0x1b0404cb)] + [(v[0], 0x1c00ffff)] * 99  # the last one is at height 99
+        headers = [{'version': ver, 'bits': bits} for ver, bits in blocks]
+        self.assertEqual(0x256500, Blockchain._argentum_work_between(lambda h: headers[h], 99, 99))
+        self.assertEqual(sum(argpow.chain_work_of_block(self.window(blocks[:i + 1])) for i in range(97, 100)),
+                         Blockchain._argentum_work_between(lambda h: headers[h], 97, 99))
+
+    def test_root(self):
+        # NthRootOfProduct (the oracle, root mode): exact floor at k^6 and k^6 - 1
+        m = argpow.M256
+        self.assertEqual(1000, argpow._nth_root_floor(1000 ** 6, 6))
+        self.assertEqual(999, argpow._nth_root_floor(1000 ** 6 - 1, 6))
+        self.assertEqual(m, argpow._nth_root_floor(m ** 6, 6))
+        self.assertEqual(m - 1, argpow._nth_root_floor(m ** 5 * (m - 1), 6))
+        self.assertEqual(0, argpow._nth_root_floor(0, 6))
+
+    def test_base_work_flags(self):
+        # GetBlockProofBase: 0 when SetCompact flags the bits negative or overflowing, or the target is 0
+        self.assertEqual(0, argpow.block_proof_base(0x04800001))  # negative
+        self.assertEqual(0, argpow.block_proof_base(0x23000001 | 0x100))  # overflow (size 35)
+        self.assertEqual(0, argpow.block_proof_base(0x217fffff))  # overflow (size 33, word above 0xffff): its target
+        self.assertNotEqual(0, argpow.set_compact(0x217fffff))  # within 256 bits is not 0, so only the flag gives 0
+        self.assertEqual(0, argpow.block_proof_base(0x01003456))  # target 0
+        self.assertEqual(0x100010001, argpow.block_proof_base(0x1d00ffff))  # Bitcoin's first target
+        self.assertEqual(2 ** 255, argpow.block_proof_base(0x03000001))  # target 1
+
+    def test_real_blocks(self):
+        self.store_group()
+        self.assertTrue(self.connect_after(self.data(self.CHECKPOINT + 1, self.CHECKPOINT + 2000)))
+        self.assertEqual(self.SUM_2000, self.chain.get_chainwork())
+        self.assertEqual(0, self.chain.get_chainwork(self.CHECKPOINT))
+        for height, work in self.WORK.items():
+            self.assertEqual(work, self.chain.get_chainwork(height) - self.chain.get_chainwork(height - 1), height)
+
+    def test_running_totals_by_group(self):
+        # the totals kept at group ends (here groups of 100, so that the real sample holds many) give the same sums
+        self.store_group()
+        self.assertTrue(self.connect_after(self.data(self.CHECKPOINT + 1, self.CHECKPOINT + 2000)))
+        with mock.patch.object(blockchain, "CHUNK_SIZE", 100):
+            self.assertEqual(self.SUM_2000, self.chain.get_chainwork())
+            kept = dict(blockchain._ARGENTUM_CHAINWORK_CACHE)
+            self.assertEqual(20, len(kept))  # group ends 7,449,199 ... 7,451,099
+            self.assertEqual(self.SUM_TO_60, self.chain.get_chainwork(self.CHECKPOINT + 60))
+            with mock.patch.object(blockchain.Blockchain, "_argentum_work_between",
+                                   side_effect=AssertionError("summed again")) as summed:
+                self.assertEqual(kept[self.chain.get_hash(self.CHECKPOINT + 2000 - 20)],
+                                 self.chain.get_chainwork(self.CHECKPOINT + 2000 - 20))  # 7,451,099: a group end
+            self.assertEqual(0, summed.call_count)
+            self.assertEqual(self.SUM_2000, self.chain.get_chainwork())  # from the kept totals
+
+    def test_look_back_not_stored(self):
+        # a headers file from before the checks: blocks after the checkpoint, no group below it
+        self.chain.save_chunk(self.AFTER, self.data(self.CHECKPOINT + 1, self.CHECKPOINT + 10))
+        self.assertEqual(self.CHECKPOINT + 10, self.chain.height())
+        with self.assertRaises(blockchain.MissingPowContext):
+            self.chain.get_chainwork()
+        self.assertEqual(0, self.chain.get_chainwork(self.CHECKPOINT))  # reads nothing
+
+    def test_no_rule_below_digishield(self):
+        p = dataclasses.replace(constants.ArgentumMainnet.DIGISHIELD, start_height=self.CHECKPOINT + 2)
+        self.store_group()
+        self.assertTrue(self.connect_after(self.data(self.CHECKPOINT + 1, self.CHECKPOINT + 2)))
+        with mock.patch.object(constants.ArgentumMainnet, "DIGISHIELD", p):
+            self.assertEqual(0, self.chain.get_chainwork(self.CHECKPOINT))  # no block counted: no rule needed
+            with self.assertRaisesRegex(blockchain.NoArgentumRule, "no chain work rule for block 7449120"):
+                self.chain.get_chainwork()
+
+    def fork_at(self, height, algo):
+        """A made-up native header at `height` on the real chain below it, with the bits argentum requires (its nonce
+        is not mined: the work check is replaced for it), and the per-block work of it and of the real block there."""
+        real = deserialize_header(self.raws[height - self.FIRST], height)
+        header = {**real, 'version': 0x24A30004 | algo << 9, 'merkle_root': "11" * 32, 'nonce': 0}
+        header['bits'] = self.chain.argentum_expected_bits(header)
+        below = [deserialize_header(self.raws[h - self.FIRST], h) for h in range(height - 100, height)]
+        hist = [(b['version'], b['bits']) for b in below]
+        fork_work = argpow.chain_work_of_block(self.window(hist + [(header['version'], header['bits'])]))
+        real_work = argpow.chain_work_of_block(self.window(hist + [(real['version'], real['bits'])]))
+        return header, fork_work, real_work
+
+    def test_a_fork_takes_over_on_more_work_not_on_length(self):
+        # one block against one block: by length the parent stays (a tie); by argentum's work the fork with more takes
+        # over, the one with less does not. At 7,449,139 (a real argon2d block) the six made-up forks give both cases;
+        # at 7,449,179 all six have more work than the real block
+        height = self.CHECKPOINT + 20
+        self.store_group()
+        self.assertTrue(self.connect_after(self.data(self.CHECKPOINT + 1, height)))
+        found = {}
+        for algo in (argpow.LYRA2RE2, argpow.GROESTL, argpow.ARGON2D, argpow.YESCRYPT, argpow.SCRYPT, argpow.SHA256D):
+            header, fork_work, real_work = self.fork_at(height, algo)
+            if fork_work != real_work:
+                found.setdefault(fork_work > real_work, (algo, header))
+        self.assertEqual({True, False}, set(found))  # the sample gives both cases
+        for more in (False, True):
+            algo, header = found[more]
+            with self.subTest(more_work=more), mock.patch.object(blockchain, "check_native_work", lambda h, b: None):
+                fork = self.chain.fork(header)
+                best = self.chain.bc_mgr.get_best_chain()
+                self.assertEqual(more, best.get_hash(height) == hash_header(header))
+                self.assertEqual(height, best.height())
+
+    def test_cannot_count_yet_is_not_a_crash(self):
+        # a chain whose look-back is not stored: no swap (the parent stays, as on equal work), and in the order of
+        # chains it comes after every chain that can be counted
+        self.store_group()
+        height = self.CHECKPOINT + 60
+        self.assertTrue(self.connect_after(self.data(self.CHECKPOINT + 1, height)))
+        header, fork_work, real_work = self.fork_at(height, argpow.LYRA2RE2)
+        with mock.patch.object(blockchain, "check_native_work", lambda h, b: None), \
+                mock.patch.object(blockchain.Blockchain, "_swap_with_parent", lambda chain: False):
+            fork = self.chain.fork(header)
+        mgr = self.chain.bc_mgr
+        main = mgr.get_best_chain()
+        self.assertEqual([main, fork], list(mgr.blockchains.values()))  # the order the sort starts from
+
+        def work_where(uncounted):  # get_chainwork as it behaves when that chain's look-back is not stored
+            def get_chainwork(chain, height=None):
+                if chain is uncounted:
+                    raise blockchain.MissingPowContext(self.CHECKPOINT)
+                return 0  # even no work at all comes before a chain that cannot be counted
+            return mock.patch.object(Blockchain, "get_chainwork", get_chainwork)
+        for uncounted in (fork, main):
+            with work_where(uncounted):
+                self.assertFalse(fork._swap_with_parent())
+        with work_where(main):  # it goes after the chain that can be counted, though it comes first
+            self.assertEqual([fork, main], mgr.get_chains_that_contain_header(height - 1, main.get_hash(height - 1)))
+
+
+class TestArgentumCheckSwitch(ArgentumTestCase):
+    """The check switch itself, read from the classes. The other mining check tests run on mainnet's own value
+    (none of them sets CHECK_POW to True), so they fail too when it is off."""
+
+    def test_switch_per_network(self):
+        # mainnet on; testnet off, set on the class itself, since it would inherit mainnet's
+        # value; regtest inherits testnet's
+        self.assertIs(True, constants.ArgentumMainnet.CHECK_POW)
+        self.assertIs(True, constants.net.CHECK_POW)  # the network the tests run on
+        self.assertIs(False, constants.ArgentumTestnet.CHECK_POW)
+        self.assertIn("CHECK_POW", vars(constants.ArgentumTestnet))
+        self.assertIs(False, constants.ArgentumRegtest.CHECK_POW)
+        self.assertEqual("bitcoin", constants.BitcoinMainnet.DIFFICULTY_RULE)  # Bitcoin keeps its own rule
+
+
+class TestArgentumChecksOn(ArgentumChainCase):
+    """The checks are on for argentum mainnet only, and argentum forms of upstream's five TestVerifyHeader
+    tests (tests/test_blockchain.py) on a real native block after the checkpoint (7,449,124, yescrypt)."""
+    BASE = 7_449_124
+
+    def setUp(self):
+        super().setUp()
+        self.store_group()
+        self.assertTrue(self.connect_after(self.data(self.CHECKPOINT + 1, self.BASE - 1)))
+        self.header = deserialize_header(self.raws[self.BASE - self.FIRST], self.BASE)
+        self.assertEqual(0, self.header['version'] & 0x100)  # native: its own work is checked
+        self.prev_hash = self.chain.get_hash(self.BASE - 1)
+        self.bits = self.chain.argentum_expected_bits(self.header)
+
+    def verify(self, header, prev_hash=None, **kwargs):
+        Blockchain.verify_header(header, prev_hash or self.prev_hash, None, argentum_bits=self.bits, **kwargs)
+
+    def test_valid_header(self):
+        self.verify(self.header)
+
+    def test_expected_hash_mismatch(self):
+        with self.assertRaisesRegex(InvalidHeader, "hash mismatches with expected"):
+            self.verify(self.header, expected_header_hash="foo")
+
+    def test_prev_hash_mismatch(self):
+        with self.assertRaisesRegex(InvalidHeader, "prev hash mismatch"):
+            self.verify(self.header, prev_hash="foo")
+
+    def test_bits_mismatch(self):
+        with self.assertRaisesRegex(InvalidHeader, "bits mismatch"):
+            self.verify({**self.header, 'bits': self.bits ^ 1})
+
+    def test_insufficient_pow(self):
+        with self.assertRaisesRegex(InvalidHeader, "insufficient proof of work"):
+            self.verify({**self.header, 'nonce': 42})
+
+
+class TestArgentumHeaderRules(ArgentumChainCase):
+    """Blockchain.argentum_check_rules, the rules of argentum's ContextualCheckBlockHeader that need no hash
+    (src/validation.cpp). A refusal is asserted by the rule's own message: an altered real header also fails its work
+    check, so a bare refusal would not show which rule refused it. Base: the real native yescrypt block 7,449,124, which
+    carries 0x24A3 (most native blocks of the sample carry 0x23DF), on the real stored chain below it. Rules b and c
+    are not in force at the sample's heights (7,650,000 on mainnet): their heights are patched down to reach them, and
+    real data above 7,650,000 does not exist yet."""
+    BASE = 7_449_124
+
+    def setUp(self):
+        super().setUp()
+        self.store_group()
+        self.assertTrue(self.connect_after(self.data(self.CHECKPOINT + 1, self.BASE - 1)))
+        self.base = deserialize_header(self.raws[self.BASE - self.FIRST], self.BASE)
+        self.assertEqual((0x24A3, argpow.YESCRYPT, 0), (self.base['version'] >> 16, argpow.algo_of(self.base['version']),
+                                                        self.base['version'] & 0x100))
+        self.chain.argentum_check_rules(self.base)  # control: the real header passes every rule
+
+    def check(self, header, **kwargs):
+        return self.chain.argentum_check_rules(header, **kwargs)
+
+    def with_version(self, version):
+        return {**self.base, 'version': version}
+
+    def strict(self, attr, height):
+        return mock.patch.object(constants.ArgentumMainnet, attr, height)
+
+    def test_values_per_network(self):
+        # argentum src/kernel/chainparams.cpp: nStrictAlgoFieldHeight 225/505/808, nStrictChainIdHeight 226/506/809,
+        # nBlockSequentialAlgo* 227-230/507-510 (regtest 810-813, skipped there by MineBlocksOnDemand), nAuxpowChainId
+        # 234/514/817
+        main, test, reg = constants.ArgentumMainnet, constants.ArgentumTestnet, constants.ArgentumRegtest
+        self.assertEqual((7_650_000, 0, 0x7FFFFFFF), (main.STRICT_ALGO_FIELD_HEIGHT, test.STRICT_ALGO_FIELD_HEIGHT,
+                                                      reg.STRICT_ALGO_FIELD_HEIGHT))
+        self.assertEqual((7_650_000, 0, 0x7FFFFFFF), (main.AUXPOW_STRICT_CHAIN_ID_HEIGHT,
+                                                      test.AUXPOW_STRICT_CHAIN_ID_HEIGHT, reg.AUXPOW_STRICT_CHAIN_ID_HEIGHT))
+        self.assertEqual(((1_930_000, 2_032_000, 3, 6), (0, 1, 3, 6), None),
+                         (main.SEQUENTIAL_ALGO, test.SEQUENTIAL_ALGO, reg.SEQUENTIAL_ALGO))
+        # StrictChainIdField per network: the node's own test, src/test/auxpow_tests.cpp:978-981
+        for net, field in ((main, 0x24A3), (test, 0x24A3), (reg, 0x205A)):
+            with mock.patch.object(constants, "net", net):
+                self.assertEqual(field, auxpow.strict_chain_id_field(), net.NET_NAME)
+
+    def test_algorithm_value(self):
+        v = self.base['version'] & ~0xE00
+        for value in (6, 7):
+            with self.strict("STRICT_ALGO_FIELD_HEIGHT", self.BASE), \
+                    self.assertRaisesRegex(InvalidHeader, f"no assigned value: {value}"):
+                self.check(self.with_version(v | value << 9))
+            with self.strict("STRICT_ALGO_FIELD_HEIGHT", self.BASE + 1):
+                self.check(self.with_version(v | value << 9))  # below the height it is read as scrypt, as the node does
+        with self.strict("STRICT_ALGO_FIELD_HEIGHT", self.BASE):
+            for value in range(6):
+                try:
+                    self.check(self.with_version(v | value << 9))
+                except InvalidHeader as e:  # another algorithm may meet another rule, never this one
+                    self.assertNotIn("assigned", str(e))
+
+    def test_chain_id(self):
+        other = self.base['version'] & 0xFFFF | 0x23DF << 16  # the chain ID of most real native blocks today
+        with self.strict("AUXPOW_STRICT_CHAIN_ID_HEIGHT", self.BASE):
+            self.check(self.base)
+            with self.assertRaisesRegex(InvalidHeader, "does not carry our chain ID: 0x23df"):
+                self.check(self.with_version(other))
+            with self.assertRaisesRegex(InvalidHeader, "does not carry our chain ID: -0x"):
+                self.check(self.with_version(self.base['version'] | 0x80000000))  # GetChainId is signed
+            self.check(self.with_version(1))  # legacy: no chain ID asked of it
+            with mock.patch.object(constants.ArgentumMainnet, "AUXPOW_CHAIN_ID", 0x005A), \
+                    self.assertRaisesRegex(InvalidHeader, "does not carry our chain ID: 0x24a3"):
+                self.check(self.base)  # the field comes from the network (regtest 0x205A)
+        with self.strict("AUXPOW_STRICT_CHAIN_ID_HEIGHT", self.BASE + 1):
+            self.check(self.with_version(other))  # below the height any chain ID passes
+
+    def real_chain_ids_refused_from(self, height_patch):
+        """Run the rules over the 2,000 real blocks after the checkpoint, as verify_chunk reads them, with the strict
+        heights set to the first of them. Returns the heights refused, with their messages."""
+        headers, refused = [], {}
+        start = self.CHECKPOINT + 1
+        with self.strict("STRICT_ALGO_FIELD_HEIGHT", height_patch), \
+                self.strict("AUXPOW_STRICT_CHAIN_ID_HEIGHT", height_patch):
+            for height in range(start, start + 2000):
+                header = deserialize_header(self.raws[height - self.FIRST], height)
+                try:
+                    self.check(header, chunk_start=start, chunk_headers=headers)
+                except InvalidHeader as e:
+                    refused[height] = str(e)
+                headers.append(header)
+        return refused
+
+    def test_real_blocks_under_the_strict_rules(self):
+        # MEASURED on real data: with both strict rules moved down, every one of the 2,000 real blocks after the
+        # checkpoint that does not carry 0x24A3 is refused for its chain ID, and no other block, for any rule
+        start = self.CHECKPOINT + 1
+        refused = self.real_chain_ids_refused_from(start)
+        expected = {h for h in range(start, start + 2000) if self.raws[h - self.FIRST][2:4] != b"\xa3\x24"}
+        self.assertEqual(expected, set(refused))
+        self.assertEqual({"block does not carry our chain ID: 0x23df"}, set(refused.values()))
+        self.assertEqual(1455, len(refused))  # counted from the sample (0x23DF), not from the code under test
+        self.assertEqual({}, self.real_chain_ids_refused_from(constants.ArgentumMainnet.STRICT_ALGO_FIELD_HEIGHT))
+
+    def run_of(self, algo, count, *, chunk_start=None, top=None, extra=()):
+        """A header of `algo` after `count` made-up headers of `algo` (valid in every other rule), on the stored chain.
+        Returns (header, chunk_headers)."""
+        chunk_start = self.BASE if chunk_start is None else chunk_start
+        headers = []
+        t = self.base['timestamp']
+        for i in range(count):
+            headers.append({**self.base, 'version': 0x24A30004 | algo << 9, 'timestamp': t + 45 * i,
+                            'block_height': chunk_start + i})
+        for i, version in enumerate(extra):
+            headers[i]['version'] = version
+        header = {**self.base, 'version': 0x24A30004 | algo << 9, 'timestamp': t + 45 * count,
+                  'block_height': chunk_start + count}
+        return header, headers
+
+    def test_blocks_in_a_row(self):
+        last_stored = argpow.algo_of(int.from_bytes(self.raws[self.BASE - 1 - self.FIRST][:4], "little"))
+        self.assertEqual(argpow.SHA256D, last_stored)  # read from the sample
+        algo = argpow.LYRA2RE2  # not the algorithm of the last stored block: the run starts in the chunk
+        header, headers = self.run_of(algo, 6)
+        with self.assertRaisesRegex(InvalidHeader, "more than 6 blocks in a row"):
+            self.check(header, chunk_start=self.BASE, chunk_headers=headers)
+        header, headers = self.run_of(algo, 5)
+        self.check(header, chunk_start=self.BASE, chunk_headers=headers)  # the sixth in a row: allowed
+        # value 7 is read as scrypt, so it continues a run of scrypt (GetAlgo, not the raw field)
+        header, headers = self.run_of(argpow.SCRYPT, 6, extra=[0x24A30004 | 7 << 9])
+        with self.assertRaisesRegex(InvalidHeader, "more than 6 blocks in a row"):
+            self.check(header, chunk_start=self.BASE, chunk_headers=headers)
+        # MaxCount1 from RuleStart1, MaxCount2 from RuleStart2; none at or below RuleStart1
+        header, headers = self.run_of(algo, 3)
+        h = header['block_height']
+        with mock.patch.object(constants.ArgentumMainnet, "SEQUENTIAL_ALGO", (0, h, 3, 6)), \
+                self.assertRaisesRegex(InvalidHeader, "more than 3 blocks in a row"):
+            self.check(header, chunk_start=self.BASE, chunk_headers=headers)
+        with mock.patch.object(constants.ArgentumMainnet, "SEQUENTIAL_ALGO", (0, h - 1, 3, 6)):
+            self.check(header, chunk_start=self.BASE, chunk_headers=headers)
+        header, headers = self.run_of(algo, 6)
+        h = header['block_height']
+        with mock.patch.object(constants.ArgentumMainnet, "SEQUENTIAL_ALGO", (h, h, 3, 6)):
+            self.check(header, chunk_start=self.BASE, chunk_headers=headers)
+        with mock.patch.object(constants.ArgentumMainnet, "SEQUENTIAL_ALGO", (h - 1, h, 3, 6)), \
+                self.assertRaisesRegex(InvalidHeader, "more than 3 blocks in a row"):
+            self.check(header, chunk_start=self.BASE, chunk_headers=headers)
+        with mock.patch.object(constants.ArgentumMainnet, "SEQUENTIAL_ALGO", None):
+            self.check(header, chunk_start=self.BASE, chunk_headers=headers)  # regtest: no limit
+
+    def test_blocks_in_a_row_reach_into_the_stored_chain(self):
+        def algo_at(h):
+            return argpow.algo_of(int.from_bytes(self.raws[h - self.FIRST][:4], "little"))
+        last = algo_at(self.BASE - 1)
+        run = 0
+        while algo_at(self.BASE - 1 - run) == last:
+            run += 1
+        self.assertLessEqual(run, 6)
+        header, headers = self.run_of(last, 6 - run)
+        with self.assertRaisesRegex(InvalidHeader, "more than 6 blocks in a row"):
+            self.check(header, chunk_start=self.BASE, chunk_headers=headers)
+        header, headers = self.run_of(last, 5 - run)
+        self.check(header, chunk_start=self.BASE, chunk_headers=headers)
+
+    def test_regtest_has_no_limit_and_testnet_has(self):
+        genesis_time = 1_700_000_000
+        chunk = [{'version': 0x24A30004, 'timestamp': genesis_time + 45 * i, 'block_height': i, 'bits': 0,
+                  'prev_block_hash': "00" * 32, 'merkle_root': "00" * 32, 'nonce': 0} for i in range(12)]
+        header = {**chunk[-1], 'timestamp': genesis_time + 45 * 12, 'block_height': 12}
+        with mock.patch.object(constants, "net", constants.ArgentumRegtest):
+            self.chain.argentum_check_rules(header, chunk_start=0, chunk_headers=chunk)
+        with mock.patch.object(constants, "net", constants.ArgentumTestnet), \
+                self.assertRaisesRegex(InvalidHeader, "more than 6 blocks in a row"):
+            self.chain.argentum_check_rules(header, chunk_start=0, chunk_headers=chunk)
+
+    def test_one_by_one_a_broken_rule_is_a_refusal(self):
+        # can_connect answers yes or no: a header that breaks a rule gives False, never an exception (the restart, which
+        # catches only "cannot tell", would stop on one)
+        # A REAL block that carries another chain ID (0x23DF): its work is genuine, so with the chain-ID rule moved
+        # down to it only that rule can refuse it, and without the rule it is taken. (A made-up chain ID would change
+        # the hash and fail the work check too, so it could not show that the rule runs here.)
+        h = next(h for h in range(self.BASE, self.FIRST + len(self.raws))
+                 if self.raws[h - self.FIRST][2:4] == b"\xdf\x23" and not self.raws[h - self.FIRST][1] & 0x01)
+        self.assertTrue(self.connect_after(self.data(self.CHECKPOINT + 1, h - 1)))
+        header = deserialize_header(self.raws[h - self.FIRST], h)
+        with self.strict("AUXPOW_STRICT_CHAIN_ID_HEIGHT", h):
+            with self.assertRaisesRegex(InvalidHeader, "does not carry our chain ID: 0x23df"):
+                self.check(header)  # the rule that refuses it
+            self.assertIs(False, self.chain.can_connect(header))
+        self.assertIs(True, self.chain.can_connect(header))  # control: the same real block, the rule not in force
+
+    def test_a_chunk_with_a_broken_rule_is_refused(self):
+        # the same through verify_chunk: the real chunk after the checkpoint holds real blocks with chain ID 0x23DF;
+        # with the chain-ID rule moved down to its start, the chunk is refused (setUp took it without the rule)
+        data = self.data(self.CHECKPOINT + 1, self.BASE - 1)
+        self.assertTrue(any(raw[2:4] == b"\xdf\x23" for raw in self.raws[1 + self.CHECKPOINT - self.FIRST:self.BASE - self.FIRST]))
+        with self.strict("AUXPOW_STRICT_CHAIN_ID_HEIGHT", self.CHECKPOINT + 1), \
+                self.assertRaisesRegex(InvalidHeader, "does not carry our chain ID: 0x23df"):
+            self.verify_after(data)
+        with self.strict("AUXPOW_STRICT_CHAIN_ID_HEIGHT", self.CHECKPOINT + 1):
+            self.assertFalse(self.connect_after(data))
+        self.assertTrue(self.connect_after(data))  # control: the same chunk, the rule not in force
+
+class RealWindow:
+    """The toy server's block list for real mainnet heights: only TestArgentumDigiShield's window is held."""
+
+    def __init__(self, blocks: dict, tip: int):
+        self.blocks, self.tip = blocks, tip
+
+    def __len__(self):
+        return self.tip + 1
+
+    def __getitem__(self, height):
+        return self.blocks[height]  # KeyError for a height outside the window: the client must not ask for it
+
+
+class WindowSession(ToyServerSession):
+    async def _handle_block_headers(self, start_height, count):
+        if start_height in self.svr.withheld:
+            raise aiorpcx.RPCError(1, "withheld")
+        return await super()._handle_block_headers(start_height, count)
+
+
+class TestArgentumDifficultyFromServer(ArgentumTestCase):
+    """A fresh mainnet wallet syncs above the checkpoint from a server: the real client code over a local connection.
+    It must fetch the group below the checkpoint first. Merge-mined headers above the checkpoint carry their real
+    proofs and get the real check (check_auxpow_work is wrapped by a spy that calls it)."""
+    FIRST, CHECKPOINT = TestArgentumDigiShield.FIRST, TestArgentumDigiShield.CHECKPOINT
+
+    def setUp(self):
+        super().setUp()
+        self.config = SimpleConfig({'electrum_path': self.electrum_path})
+        self.auxpow_calls = []
+        real_check = blockchain.check_auxpow_work
+
+        def spy(header):
+            self.auxpow_calls.append(header)
+            return real_check(header)
+        for p in (mock.patch.object(PaddedRSTransport, "WAIT_FOR_BUFFER_GROWTH_SECONDS", 0),
+                  mock.patch.object(blockchain, "check_auxpow_work", spy)):  # CHECK_POW: mainnet's own value
+            p.start()
+            self.addCleanup(p.stop)
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.raws = TestArgentumDigiShield.real_headers()[:2016 + 300]  # the group and 300 blocks after it
+        self.tip = self.FIRST + len(self.raws) - 1
+        proofs = {h: proof for h, (header, proof) in TestArgentumAuxPow.real_proofs().items()}
+        # above the checkpoint: the real proofs. Below it no work is checked (the checkpoints prove the group), and the
+        # sample has no proofs there: those merge-mined headers carry another block's proof, which nothing reads.
+        stand_in = AUXPOW_HEADER[80:]
+        self.server = ToyServer()
+        self.server.withheld = set()
+        self.server._blocks = RealWindow({self.FIRST + i: SimpleNamespace(
+            header=raw + (proofs.get(self.FIRST + i, stand_in) if raw[1] & 0x01 else b""), txids=())
+            for i, raw in enumerate(self.raws)}, self.tip)
+        self.server.asyncio_server = await aiorpcx.serve_rs(
+            lambda *args, **kwargs: WindowSession(*args, toyserver=self.server, **kwargs), "127.0.0.1")
+        self.server.server_port = self.server.asyncio_server.sockets[0].getsockname()[1]
+        self.network = ToyNetwork(config=self.config)
+
+    async def asyncTearDown(self):
+        await self.network.stop()
+        await self.server.stop()
+        await super().asyncTearDown()
+
+    async def connect(self) -> Interface:
+        self.network.interface = interface = Interface(
+            network=self.network, server=ServerAddr(host="127.0.0.1", port=self.server.server_port, protocol="t"))
+        async with util.async_timeout(20):
+            while not interface.got_disconnected.is_set() and self.network.bc_mgr.get_best_chain().height() < self.tip:
+                await asyncio.sleep(0.01)
+        await interface.close()
+        return interface
+
+    async def test_fresh_wallet_fetches_the_group_first(self):
+        self.assertIsNone(self.network.bc_mgr.get_best_chain().read_header(self.CHECKPOINT))
+        # the headers after the checkpoint must come in as a chunk, with their proofs: if that chunk failed, the client
+        # would fall back to one header at a time (interface.sync_until -> step) and still arrive, only slowly
+        real_connect, results = blockchain.Blockchain.connect_chunk, []
+
+        def connect_spy(chain, idx, data, **kwargs):
+            ok = real_connect(chain, idx, data, **kwargs)
+            results.append((idx, ok))
+            return ok
+        with mock.patch.object(blockchain.Blockchain, "connect_chunk", connect_spy):
+            await self.connect()
+        self.assertIn((self.CHECKPOINT // 2016 + 1, True), results)
+        self.assertNotIn(False, [ok for idx, ok in results])
+        chain = BlockchainManager.from_config(self.config).get_best_chain()
+        self.assertEqual(self.tip, chain.height())
+        self.assertEqual(block_id(self.raws[0]), chain.get_hash(self.FIRST))  # the group is stored
+        self.assertEqual(block_id(self.raws[-1]), chain.get_hash(self.tip))
+        merge_mined = [self.FIRST + i for i, raw in enumerate(self.raws) if i >= 2016 and raw[1] & 0x01]
+        # each merge-mined header reaches the work check (some more than once: the client looks at the first header
+        # after the checkpoint again), and no other header does
+        self.assertEqual(merge_mined, sorted({header['block_height'] for header in self.auxpow_calls}))
+        self.assertGreater(len(merge_mined), 0)
+
+    async def test_group_requested_elsewhere_is_not_taken_as_stored(self):
+        # request_chunk_below_max_checkpoint returns at once when that group is already being fetched (by the payment
+        # verifier): the interface must see that the group is still missing and stop. No connection is needed for
+        # that path, so the interface is built without one; the fetch itself is test_fresh_wallet_fetches_the_group_first.
+        interface = Interface.__new__(Interface)
+        interface.logger = logging.getLogger("test")
+        interface._blockchain = self.network.bc_mgr.get_best_chain()
+        interface.requested_chunks = {self.CHECKPOINT // 2016}
+        with self.assertRaises(GracefulDisconnect):
+            await interface._fetch_pow_context()
+        self.assertIsNone(interface._blockchain.read_header(self.CHECKPOINT))
+
+    async def test_server_that_withholds_the_group(self):
+        self.server.withheld.add(self.FIRST)
+        interface = await self.connect()
+        self.assertTrue(interface.got_disconnected.is_set())
+        chain = BlockchainManager.from_config(self.config).get_best_chain()
+        self.assertEqual(self.CHECKPOINT, chain.height())  # nothing above the checkpoint was taken
+        self.assertEqual([], self.auxpow_calls)
+
+    async def connect_until_stuck(self, below: int) -> None:
+        """Connect until the client is disconnected, reaches the tip, or holds at `below` or higher, unchanged for one
+        second (a client that took the lie would go on to the tip within that time)."""
+        self.network.interface = interface = Interface(
+            network=self.network, server=ServerAddr(host="127.0.0.1", port=self.server.server_port, protocol="t"))
+        chain = self.network.bc_mgr.get_best_chain
+        last, since, seen = None, None, []
+        try:
+            async with util.async_timeout(30):
+                while not interface.got_disconnected.is_set() and chain().height() < self.tip:
+                    height = chain().height()
+                    if height != last:
+                        last, since = height, time.monotonic()
+                        seen.append(height)
+                    elif height >= below and time.monotonic() - since >= 1.0:
+                        break
+                    await asyncio.sleep(0.01)
+        except TimeoutError:
+            raise AssertionError(f"no steady state; heights seen: {seen[:10]} ... {seen[-10:]} ({len(seen)})")
+        finally:
+            await interface.close()
+
+    async def test_run_without_checkpoints_is_refused(self):
+        # not supported: refused before any header is judged, with a clear message
+        with mock.patch.object(constants.ArgentumMainnet, "_cached_checkpoints", []), \
+                self.assertLogs(level="INFO") as logs:
+            interface = await self.connect()
+        self.assertTrue(interface.got_disconnected.is_set())
+        self.assertTrue(any("a run without checkpoints at or above it is not supported" in line for line in logs.output),
+                        logs.output)
+        self.assertIsNone(BlockchainManager.from_config(self.config).get_best_chain().read_header(self.CHECKPOINT + 1))
+
+    LIES = {  # what the server changes in the real header at the height lied about; the rule that must refuse it
+        "bits": lambda raw, proof: (raw[:72] + bytes([raw[72] ^ 1]) + raw[73:], proof),
+        "native work (nonce)": lambda raw, proof: (raw[:76] + bytes([raw[76] ^ 1]) + raw[77:], proof),
+        "merge-mining proof (parent nonce)": lambda raw, proof: (raw, proof[:-1] + bytes([proof[-1] ^ 1])),
+        "no merge-mining proof": lambda raw, proof: (raw, b""),
+    }
+
+    async def test_a_server_that_lies(self):
+        # each lie at one height above the checkpoint: the real client stores the blocks before it and never the lie
+        for name in self.LIES:
+            merge_mined = "merge-mining" in name
+            # near the checkpoint: after the chunk with the lie fails, the client fetches one header at a time from the
+            # start of that chunk, about 4 a second here
+            lie_height = next(h for h in range(self.CHECKPOINT + 20, self.tip)
+                              if bool(self.raws[h - self.FIRST][1] & 0x01) == merge_mined)
+            change = self.LIES[name]
+            with self.subTest(name):
+                self.config = SimpleConfig({'electrum_path': os.path.join(self.electrum_path, "lie%d" % len(name))})
+                await self.network.stop()
+                self.network = ToyNetwork(config=self.config)
+                served = self.server._blocks.blocks
+                real = served[lie_height]
+                raw, proof = real.header[:80], real.header[80:]
+                bad_raw, bad_proof = change(raw, proof)
+                served[lie_height] = SimpleNamespace(header=bad_raw + bad_proof, txids=())
+                try:
+                    await self.connect_until_stuck(lie_height - 1)
+                finally:
+                    served[lie_height] = real
+                chain = BlockchainManager.from_config(self.config).get_best_chain()
+                self.assertEqual(block_id(self.raws[lie_height - 1 - self.FIRST]), chain.get_hash(lie_height - 1))
+                self.assertLess(chain.height(), lie_height)  # the lie is not stored
+                self.assertFalse(any(b.check_hash(lie_height, block_id(bad_raw))
+                                     for b in BlockchainManager.from_config(self.config).blockchains.values()))
+
+    async def test_server_that_sends_a_wrong_group(self):
+        wrong = bytearray(self.raws[1000])
+        wrong[68] ^= 1  # another time: the links to the checkpoints break
+        self.server._blocks.blocks[self.FIRST + 1000] = SimpleNamespace(header=bytes(wrong), txids=())
+        interface = await self.connect()
+        self.assertTrue(interface.got_disconnected.is_set())
+        chain = BlockchainManager.from_config(self.config).get_best_chain()
+        self.assertEqual(self.CHECKPOINT, chain.height())
+        self.assertIsNone(chain.read_header(self.FIRST))  # the wrong group was not stored
+
+
+class TestArgentumDifficultyOtherNetworks(ArgentumTestCase):
+    """Testnet's two min-difficulty rules, regtest's easy rule, and mainnet below DigiShield, through
+    Blockchain.argentum_expected_bits over a stored chain of made-up headers (no real testnet headers exist here).
+    The expected answers here are DERIVED from reading src/pow.cpp (GetNextWorkRequired, GetLastBlockIndexForAlgo).
+    The two testnet rules were also MEASURED, outside this suite, on argentum's real testnet (blocks 1 to 123, read from
+    a node): the wallet's code gives the real bits of all 123; without the walk's skip 2 blocks differ,
+    without both rules 12."""
+    NET = constants.ArgentumTestnet
+
+    def chain_of(self, rows):
+        """rows: (version, time, bits) for heights 0, 1, ...; saved without checks."""
+        self.n_chains = getattr(self, "n_chains", 0) + 1  # each chain in a folder of its own
+        path = os.path.join(self.electrum_path, "chain%d" % self.n_chains)
+        chain = BlockchainManager.from_config(SimpleConfig({'electrum_path': path})).get_best_chain()
+        prev = "00" * 32
+        for height, (version, time_, bits) in enumerate(rows):
+            header = {'version': version, 'prev_block_hash': prev, 'merkle_root': "11" * 32, 'timestamp': time_,
+                      'bits': bits, 'nonce': height, 'block_height': height}
+            chain.save_header(header)
+            prev = hash_header(header)
+        return chain
+
+    def next_header(self, chain, version, time_):
+        height = chain.height() + 1
+        return {'version': version, 'prev_block_hash': chain.get_hash(height - 1), 'merkle_root': "11" * 32,
+                'timestamp': time_, 'bits': 0, 'nonce': 0, 'block_height': height}
+
+    V = {algo: 0x20000000 | algo << 9 for algo in range(6)}  # header values: scrypt 0, sha256d 1, ...
+
+    def rows(self, n, gap=45):
+        """n blocks, the six algorithms in turn, `gap` seconds apart, each with its own bits."""
+        return [(self.V[h % 6], 1_700_000_000 + h * gap, 0x1d00ffff + h) for h in range(n)]
+
+    def test_min_difficulty_block(self):
+        p = constants.net.DIGISHIELD
+        limit = argpow.get_compact(p.pow_limit)
+        rows = self.rows(100)
+        chain = self.chain_of(rows)
+        last_time = rows[-1][1]
+        self.assertEqual(limit, chain.argentum_expected_bits(self.next_header(chain, self.V[2], last_time + 91)))
+        self.assertNotEqual(limit, chain.argentum_expected_bits(self.next_header(chain, self.V[2], last_time + 90)))
+
+    def test_walk_skips_min_difficulty_blocks(self):
+        rows = self.rows(100)
+        # the last sha256d block before the tip (height 97) is a min-difficulty block: more than 90 s after its parent
+        rows[97] = (rows[97][0], rows[96][1] + 91, rows[97][2])
+        rows[98:] = [(v, t + 91, b) for v, t, b in rows[98:]]
+        chain = self.chain_of(rows)
+        new = self.next_header(chain, self.V[1], rows[-1][1] + 45)
+        times = [r[1] for r in rows]
+        def expected(prev_height):
+            return argpow.digishield_bits(constants.net.DIGISHIELD, last_height=99,
+                                          mtp_last=argpow.median_time_past(times[89:100]),
+                                          mtp_first=argpow.median_time_past(times[29:40]),
+                                          prev_algo=(prev_height, rows[prev_height][2]))
+        self.assertNotEqual(expected(97), expected(91))  # control: the choice changes the answer
+        self.assertEqual(expected(91), chain.argentum_expected_bits(new))
+        with mock.patch.object(constants.ArgentumTestnet, "DIGISHIELD",
+                               dataclasses.replace(constants.net.DIGISHIELD, allow_min_difficulty_blocks=False)):
+            self.assertEqual(expected(97), chain.argentum_expected_bits(new))  # mainnet does not skip
+
+    def test_window_offsets(self):
+        rows = self.rows(100)
+        rows = [(v, t + (h * h) % 37, b) for h, (v, t, b) in enumerate(rows)]  # uneven times
+        chain = self.chain_of(rows)
+        times = [r[1] for r in rows]
+        new = self.next_header(chain, self.V[4], rows[-1][1] + 45)
+        want = argpow.digishield_bits(constants.net.DIGISHIELD, last_height=99,
+                                      mtp_last=argpow.median_time_past(times[89:100]),
+                                      mtp_first=argpow.median_time_past(times[29:40]), prev_algo=(94, rows[94][2]))
+        self.assertEqual(want, chain.argentum_expected_bits(new))
+
+    def test_near_genesis(self):
+        limit = argpow.get_compact(constants.net.DIGISHIELD.pow_limit)
+        chain = self.chain_of(self.rows(30))
+        # fewer than 60 blocks below the last: no pindexFirst, powLimit
+        self.assertEqual(limit, chain.argentum_expected_bits(self.next_header(chain, self.V[0], self.rows(30)[-1][1] + 45)))
+        # no earlier block of the algorithm at all (value 5 shows up at heights 5, 11, ...; value 6 reads as scrypt):
+        rows = [(self.V[1], 1_700_000_000 + h * 45, 0x1d00ffff) for h in range(100)]
+        chain2 = self.chain_of(rows)
+        self.assertEqual(limit, chain2.argentum_expected_bits(self.next_header(chain2, self.V[5], rows[-1][1] + 45)))
+
+    def test_regtest_is_easy(self):
+        constants.ArgentumRegtest.set_as_network()
+        rows = self.rows(100)
+        chain = self.chain_of(rows)
+        # 45 s after the last block: not a min-difficulty block, so fEasyPow is the only reason for powLimit here
+        new = self.next_header(chain, self.V[1], rows[-1][1] + 45)
+        self.assertEqual(0x207fffff, chain.argentum_expected_bits(new))
+        with mock.patch.object(constants.ArgentumRegtest, "DIFFICULTY_RULE", "digishield"):  # control
+            self.assertNotEqual(0x207fffff, chain.argentum_expected_bits(new))
+
+    def test_mainnet_below_digishield_has_no_rule(self):
+        net = type('NoCheckpoints', (constants.ArgentumMainnet,),
+                   {'_cached_checkpoints': [], 'KNOWN_BLOCK_HASHES': {}, 'CHECK_POW': True})
+        net.set_as_network()
+        chain = self.chain_of(self.rows(100))
+        new = self.next_header(chain, self.V[1], self.rows(100)[-1][1] + 45)
+        # a run without checkpoints is not supported: "cannot tell", never "invalid", because
+        # the restart deletes a headers file whose first header after the checkpoint is invalid
+        with self.assertRaisesRegex(blockchain.NoArgentumRule, "no difficulty rule .* not supported"):
+            chain.argentum_expected_bits(new)
+        with self.assertRaises(blockchain.NoArgentumRule):
+            chain.can_connect(new)
+        # the restart: with this made-up chain's genesis as the network's, block 1 links, and only the rule is missing
+        net.GENESIS = hash_header(chain.read_header(0))
+        height = chain.height()
+        restarted = BlockchainManager.from_config(SimpleConfig({'electrum_path': os.path.join(
+            self.electrum_path, "chain%d" % self.n_chains)})).get_best_chain()
+        self.assertEqual(height, restarted.height())  # the headers file is kept
+
+
+MERGED_MINING_HEADER = b"\xfa\xbemm"
+V_AUX_SHA256D = 0x24A30004 | 1 << 9 | 1 << 8  # our chain ID 0x24A3, sha256d, merge-mined
+V_AUX_SCRYPT = 0x24A30004 | 1 << 8
+
+
+def merkle_root_of(leaf: bytes, branch, index: int) -> bytes:
+    """src/auxpow.cpp CheckMerkleBranch, written again here from the source (internal byte order)."""
+    for entry in branch:
+        leaf = sha256d(entry + leaf) if index & 1 else sha256d(leaf + entry)
+        index >>= 1
+    return leaf
+
+
+def expected_index(nonce: int, chain_id: int, h: int) -> int:
+    """src/auxpow.cpp getExpectedIndex, written again here (uint32 arithmetic)."""
+    r = (nonce * 1103515245 + 12345) & 0xffffffff
+    r = (r + chain_id) & 0xffffffff
+    r = (r * 1103515245 + 12345) & 0xffffffff
+    return r % (1 << h)
+
+
+def compact_size(n: int) -> bytes:
+    if n < 253:
+        return bytes([n])
+    if n <= 0xffff:
+        return b"\xfd" + struct.pack("<H", n)
+    return b"\xfe" + struct.pack("<I", n)
+
+
+def make_coinbase(script_sig: bytes, *, witness: bool = False, inputs: int = 1) -> Tuple[bytes, bytes]:
+    """A parent coinbase: (serialized transaction, txid in internal byte order). The txid never covers a witness."""
+    vin = compact_size(inputs) + (bytes(32) + b"\xff" * 4 + compact_size(len(script_sig)) + script_sig
+                                  + b"\xff" * 4) * inputs
+    # no inputs: no outputs either, so that the node's reader takes the 0 after the empty input list as "no flags"
+    vout = b"\x01" + bytes(8) + b"\x01\x51" if inputs else b"\x00"
+    base = struct.pack("<i", 1) + vin + vout + bytes(4)
+    txid = sha256d(base)
+    if not witness:
+        return base, txid
+    return struct.pack("<i", 1) + b"\x00\x01" + vin + vout + (b"\x01\x20" + bytes(32)) * inputs + bytes(4), txid
+
+
+def make_auxpow(header80: bytes, *, chain_branch_len: int = 3, nonce: int = 7, written_nonce: int = None,
+                index_shift: int = 0, script=None, parent_version: int = 0x20000000, algo: int = argpow.SHA256D,
+                mine: Optional[bool] = True, parent_branch=(), witness: bool = False, inputs: int = 1,
+                size_override: int = None, with_header: bool = True, tamper_parent_root: bool = False) -> bytes:
+    """A valid merge-mining proof for header80, built from scratch like the node's CAuxpowBuilder
+    (src/test/auxpow_tests.cpp). Arguments break one rule at a time."""
+    chain_id = struct.unpack("<i", header80[:4])[0] // 65536 if struct.unpack("<i", header80[:4])[0] >= 0 \
+        else -((-struct.unpack("<i", header80[:4])[0]) // 65536)
+    h = chain_branch_len
+    index = (expected_index(nonce, chain_id, h) + index_shift) % (1 << h) if h else 0
+    chain_branch = [bytes([0x40 + i]) * 32 for i in range(h)]
+    root = merkle_root_of(sha256d(header80), chain_branch, index)
+    data = (MERGED_MINING_HEADER if with_header else b"") + root[::-1] + struct.pack(
+        "<II", (1 << h) if size_override is None else size_override, nonce if written_nonce is None else written_nonce)
+    script_sig = script(data) if script else bytes([len(data)]) + data
+    coinbase, txid = make_coinbase(script_sig, witness=witness, inputs=inputs)
+    parent_root = merkle_root_of(txid, list(parent_branch), 0)
+    if tamper_parent_root:
+        parent_root = bytes([parent_root[0] ^ 1]) + parent_root[1:]
+    parent = bytearray(struct.pack("<I", parent_version) + bytes(32) + parent_root + struct.pack("<III", 1, 0x207fffff, 0))
+    if mine is not None:  # True: the parent meets the block's target under the block's algorithm; False: it does not
+        target = Blockchain.bits_to_target(int.from_bytes(header80[72:76], "little"))
+        while (int.from_bytes(argpow.pow_hash(algo, bytes(parent)), "little") <= target) != mine:
+            parent[76:80] = (int.from_bytes(parent[76:80], "little") + 1).to_bytes(4, "little")
+    return (coinbase + bytes(32) + compact_size(len(parent_branch)) + b"".join(parent_branch) + bytes(4)
+            + compact_size(h) + b"".join(chain_branch) + struct.pack("<i", index) + bytes(parent))
+
+
+def made_up_header(version: int = V_AUX_SHA256D, bits: int = 0x207fffff) -> bytes:
+    return struct.pack("<I", version) + bytes([0x11]) * 64 + struct.pack("<III", 1_800_000_000, bits, 0)
+
+
+class TestArgentumAuxPow(ArgentumTestCase):
+    """argentum's merge-mining proof: src/auxpow.cpp CAuxPow::check, src/validation.cpp CheckAuxPowProofOfWork and
+    CheckStrictChainIdProof. Real proofs: tests/argentum_auxpow_7449120.bin (636, from an argentum ElectrumX server, headers
+    equal to the headers file). Made-up proofs (make_auxpow) break one rule each: those refusals are DERIVED from the source."""
+    FIRST = TestArgentumDigiShield.FIRST
+
+    @classmethod
+    def real_proofs(cls):
+        path = os.path.join(os.path.dirname(__file__), "argentum_auxpow_7449120.bin")
+        with open(path, "rb") as f:
+            data = f.read()
+        headers = TestArgentumDigiShield.real_headers()
+        out, i = {}, 0
+        while i < len(data):
+            height, n = struct.unpack("<IH", data[i:i + 6])
+            out[height] = (headers[height - cls.FIRST], data[i + 6:i + 6 + n])
+            i += 6 + n
+        return out
+
+    def check(self, header80, proof, height=7_449_200):
+        auxpow.check_merge_mined(header80, height, proof)
+
+    def test_real_proofs(self):
+        proofs = self.real_proofs()
+        self.assertEqual(636, len(proofs))
+        algos = collections.Counter()
+        for height, (header, proof) in proofs.items():
+            with self.subTest(height=height):
+                self.assertEqual(len(proof), auxpow.parse(proof).length)  # nothing left over
+                self.check(header, proof, height)
+                algos[argpow.algo_of(int.from_bytes(header[:4], "little"))] += 1
+        self.assertEqual({argpow.SCRYPT: 313, argpow.SHA256D: 323}, dict(algos))
+
+    def test_the_parent_hash_is_of_the_blocks_algorithm(self):
+        # a real scrypt block and a real sha256d block side by side: each parent meets the target under its own block's
+        # algorithm only (the two numberings must not be mixed)
+        proofs = self.real_proofs()
+        for algo, other in ((argpow.SCRYPT, argpow.SHA256D), (argpow.SHA256D, argpow.SCRYPT)):
+            with self.subTest(algo=argpow.ALGO_NAMES[algo]):
+                header, proof = next(p for p in proofs.values() if argpow.algo_of(int.from_bytes(p[0][:4], "little")) == algo)
+                parent = auxpow.parse(proof).parent_header
+                target = Blockchain.bits_to_target(int.from_bytes(header[72:76], "little"))
+                self.assertLessEqual(int.from_bytes(argpow.pow_hash(algo, parent), "little"), target)
+                self.assertGreater(int.from_bytes(argpow.pow_hash(other, parent), "little"), target)
+                self.check(header, proof)
+
+    def test_changed_real_proof_is_refused(self):
+        header, proof = next(iter(self.real_proofs().values()))
+        p = auxpow.parse(proof)
+        for name, offset in (("coinbase script", p.script_offset), ("chain branch", p.chain_branch_offset),
+                             ("chain index", p.chain_index_offset), ("parent merkle root", p.parent_offset + 36),
+                             ("parent nonce", p.parent_offset + 76)):
+            with self.subTest(name):
+                changed = bytearray(proof)
+                changed[offset] ^= 1
+                with self.assertRaises(auxpow.AuxPowError):
+                    self.check(header, bytes(changed))
+        changed = bytearray(header)
+        changed[76] ^= 1  # the block itself: its hash is in the chain merkle tree
+        with self.assertRaisesRegex(auxpow.AuxPowError, "missing chain merkle root"):
+            self.check(bytes(changed), proof)
+
+    def test_ignored_fields(self):
+        # hashBlock and nIndex are read and not used (src/auxpow.h): changing them changes nothing
+        header, proof = next(iter(self.real_proofs().values()))
+        p = auxpow.parse(proof)
+        changed = bytearray(proof)
+        changed[p.hash_block_offset] ^= 0xff
+        changed[p.index_offset] ^= 0x05
+        self.check(header, bytes(changed))
+
+    def test_made_up_proof_passes(self):
+        # control for every made-up refusal below
+        header = made_up_header()
+        self.check(header, make_auxpow(header))
+        self.check(header, make_auxpow(header, chain_branch_len=30))  # the longest allowed chain branch
+        self.check(header, make_auxpow(header, chain_branch_len=0))
+        self.check(header, make_auxpow(header, with_header=False))  # old form: root in the first 20 bytes
+        scrypt_header = made_up_header(V_AUX_SCRYPT)
+        self.check(scrypt_header, make_auxpow(scrypt_header, algo=argpow.SCRYPT))
+        # the parent's own merkle branch has no length limit (only the chain branch has)
+        self.check(header, make_auxpow(header, parent_branch=[bytes([i]) * 32 for i in range(40)]))
+
+    def test_made_up_refusals(self):
+        # each case breaks one rule of a valid made-up proof; the message is the rule's own (src/auxpow.cpp, validation.cpp)
+        header = made_up_header()
+        root_late = lambda data: b"\x15" + bytes(21) + bytes([len(data)]) + data  # the root starts at byte 23
+        cases = [
+            ("chain merkle branch too long", dict(chain_branch_len=31)),
+            ("merkle branch size does not match", dict(size_override=4)),
+            ("wrong index", dict(index_shift=1)),  # the block in another slot of the chain tree
+            ("wrong index", dict(written_nonce=10)),  # a nonce that the slot was not chosen for
+            ("merkle root incorrect", dict(tamper_parent_root=True)),
+            ("coinbase has no inputs", dict(inputs=0)),
+            ("must start in the first 20 bytes", dict(with_header=False, script=root_late)),
+            ("parent block has auxpow version", dict(parent_version=0x20000100)),
+            ("proof of work", dict(mine=False)),
+            ("missing chain merkle tree size and nonce", dict(script=lambda d: bytes([len(d) - 1]) + d[:-1])),
+        ]
+        for message, kwargs in cases:
+            with self.subTest(message, **{k: str(v)[:20] for k, v in kwargs.items()}):
+                with self.assertRaisesRegex(auxpow.AuxPowError, message):
+                    self.check(header, make_auxpow(header, **kwargs))
+
+    def test_two_roots_smuggled_in(self):
+        # src/test/auxpow_tests.cpp: the merged-mining header picks the root; without one, the first root counts
+        header = made_up_header()
+        good = make_auxpow(header)
+        p = auxpow.parse(good)
+        script = good[p.script_offset:p.script_offset + p.script_length]
+        data = script[1:]  # MM header, root, size, nonce
+        other = data[:4] + bytes([data[4] ^ 1]) + data[5:]  # another root, with the header
+        for name, new_script, ok in (("second header after", script + bytes([len(other)]) + other, "Multiple"),
+                                     ("second header before", bytes([len(other)]) + other + script, "Multiple")):
+            with self.subTest(name):
+                proof = make_auxpow(header, script=lambda d, s=new_script: s)
+                with self.assertRaisesRegex(auxpow.AuxPowError, ok):
+                    self.check(header, proof)
+        # the header not right before the root
+        proof = make_auxpow(header, script=lambda d: bytes([len(d) + 1]) + d[:4] + b"\x00" + d[4:])
+        with self.assertRaisesRegex(auxpow.AuxPowError, "not just before"):
+            self.check(header, proof)
+
+    def test_only_sha256d_and_scrypt_may_be_merge_mined(self):
+        for algo in (argpow.LYRA2RE2, argpow.GROESTL, argpow.ARGON2D, argpow.YESCRYPT):
+            with self.subTest(algo=argpow.ALGO_NAMES[algo]):
+                header = made_up_header(0x24A30004 | algo << 9 | 1 << 8)
+                with self.assertRaisesRegex(auxpow.AuxPowError, "not allowed on this algo"):
+                    self.check(header, make_auxpow(header, mine=False))
+
+    def test_strict_chain_id_of_the_parent(self):
+        # from nStrictChainIdHeight (mainnet 7,650,000) the parent may not carry our chain ID 0x24A3
+        header = made_up_header()
+        proof = make_auxpow(header, parent_version=0x24A30000)
+        self.check(header, proof, height=7_649_999)
+        with self.assertRaisesRegex(auxpow.AuxPowError, "carries our chain ID"):
+            self.check(header, proof, height=7_650_000)
+        self.check(header, make_auxpow(header, parent_version=0x24A40000), height=7_650_000)
+        self.assertEqual((7_650_000, 0, 0x7FFFFFFF), (constants.ArgentumMainnet.AUXPOW_STRICT_CHAIN_ID_HEIGHT,
+                                                      constants.ArgentumTestnet.AUXPOW_STRICT_CHAIN_ID_HEIGHT,
+                                                      constants.ArgentumRegtest.AUXPOW_STRICT_CHAIN_ID_HEIGHT))
+
+    def test_chain_id(self):
+        # GetChainId: nVersion / 65536 on a signed 32-bit number, divided toward zero (C++)
+        self.assertEqual(0x24A3, auxpow.chain_id_of(V_AUX_SHA256D))
+        self.assertEqual(-1, auxpow.chain_id_of(0xFFFEFFFF))  # -65537: toward zero -1 (rounding down would give -2)
+        self.assertEqual(0, auxpow.chain_id_of(0xFFFF0001))  # -65535
+        self.assertEqual(-0x8000, auxpow.chain_id_of(0x80000000))
+
+    def test_coinbase_witness(self):
+        # a witness on the coinbase is covered by nothing: accepted, and the txid is without it (DERIVED: no real proof
+        # in the sample has one)
+        header = made_up_header()
+        self.check(header, make_auxpow(header, witness=True))
+
+    def test_malformed(self):
+        header = made_up_header()
+        good = make_auxpow(header)
+        with self.assertRaisesRegex(auxpow.AuxPowError, "left over"):
+            self.check(header, good + b"\x00")
+        with self.assertRaisesRegex(auxpow.AuxPowError, "ends early"):
+            self.check(header, good[:-1])
+        with self.assertRaisesRegex(auxpow.AuxPowError, "ends early"):
+            self.check(header, b"")
+        # non-canonical compact size: the input count 1 written in 3 bytes
+        p = auxpow.parse(good)
+        bad = good[:4] + b"\xfd\x01\x00" + good[5:]
+        with self.assertRaisesRegex(auxpow.AuxPowError, "non-canonical"):
+            self.check(header, bad)
+        # a size above MAX_SIZE (0x04000000)
+        with self.assertRaisesRegex(auxpow.AuxPowError, "too large"):
+            auxpow.parse(good[:4] + b"\xfe" + struct.pack("<I", 0x04000001) + good[5:])
+        # witness marker with an empty witness: refused (Superfluous witness record)
+        coinbase, _ = make_coinbase(bytes(3))
+        superfluous = coinbase[:4] + b"\x00\x01" + coinbase[4:-4] + b"\x00" + coinbase[-4:]
+        with self.assertRaisesRegex(auxpow.AuxPowError, "Superfluous witness"):
+            auxpow.parse(superfluous + bytes(200))
+        # unknown flag
+        with self.assertRaisesRegex(auxpow.AuxPowError, "Unknown transaction optional data"):
+            auxpow.parse(coinbase[:4] + b"\x00\x02" + coinbase[4:] + bytes(200))
 
 
 class TestArgentumGuiHelpers(ArgentumTestCase):

@@ -90,12 +90,17 @@ BHI_LOCK_PRIO_MEDIUM = 100
 BHI_LOCK_PRIO_LOW = 200
 
 
+class ServerHeader(bytes):
+    """A block header as stored (the bytes that the block hash is over), with the merge-mining proof that the server
+    sent after it, if any. The proof is checked with the header (blockchain.check_auxpow_work), never stored."""
+    auxpow_proof = None  # type: Optional[bytes]
+
+
 def _to_basic_header(raw_header: bytes, height: int) -> bytes:
     """Return the block header without merge-mining data: the bytes that the block hash is over.
 
-    On merge-mined (AuxPoW) chains such as argentum, servers send headers with the auxpow data appended.
-    It only proves work on the parent chain, which this client does not check (see AbstractNet.CHECK_POW),
-    so it is dropped.
+    On merge-mined (AuxPoW) chains such as argentum, servers send headers with the merge-mining proof appended. It is
+    kept beside the header (ServerHeader.auxpow_proof) for the proof-of-work check, and not stored.
     An Equihash header is longer than the others and is never merge-mined, so nothing may follow it.
     """
     version = int.from_bytes(raw_header[0:4], byteorder='little')
@@ -104,8 +109,15 @@ def _to_basic_header(raw_header: bytes, height: int) -> bytes:
         return raw_header
     if (constants.net.AUXPOW and version & blockchain.AUXPOW_VERSION_BIT
             and header_size == HEADER_SIZE and len(raw_header) > HEADER_SIZE):
-        return raw_header[:HEADER_SIZE]
+        header = ServerHeader(raw_header[:HEADER_SIZE])
+        header.auxpow_proof = bytes(raw_header[HEADER_SIZE:])
+        return header
     raise RequestCorrupted(f"invalid header size. got {len(raw_header)}, expected {header_size}")
+
+
+def _proofs_of(headers: Sequence[bytes], start_height: int) -> Dict[int, bytes]:
+    """The merge-mining proofs of headers from _to_basic_header, by height."""
+    return {start_height + i: h.auxpow_proof for i, h in enumerate(headers) if getattr(h, 'auxpow_proof', None)}
 
 
 class NetworkTimeout:
@@ -924,10 +936,10 @@ class Interface(Logger):
         # use lower timeout as we usually have network.bhi_lock here
         timeout = self.network.get_network_timeout_seconds(NetworkTimeout.Urgent)
         if raw_header := self._headers_cache.get(height):
-            return blockchain.deserialize_header(raw_header, height)
+            return blockchain.deserialize_server_header(raw_header, height)
         self.logger.info(f'requesting block header {height} in {mode=}')
         res = await self.session.send_request('blockchain.block.header', [height], timeout=timeout)
-        return blockchain.deserialize_header(_to_basic_header(bytes.fromhex(res), height), height)
+        return blockchain.deserialize_server_header(_to_basic_header(bytes.fromhex(res), height), height)
 
     async def get_block_headers(
         self,
@@ -1017,10 +1029,32 @@ class Interface(Logger):
             headers = await self.get_block_headers(start_height=index * CHUNK_SIZE, count=CHUNK_SIZE)
         finally:
             self.requested_chunks.discard(index)
-        conn = self._blockchain.connect_chunk(index, data=b"".join(blockchain.pad_header(h) for h in headers))
+        conn = self._blockchain.connect_chunk(index, data=b"".join(blockchain.pad_header(h) for h in headers),
+                                              proofs=_proofs_of(headers, index * CHUNK_SIZE))
         if not conn:
             raise RequestCorrupted(f"chunk ({index=}, for {height=}) does not connect to blockchain")
         return None
+
+    async def _fetch_pow_context(self) -> None:
+        """argentum: the difficulty of the blocks after the last checkpoint depends on the group below it. Fetch that
+        group, proven by the checkpoints, before any header above the checkpoint is judged; without it every such
+        header raises MissingPowContext. A server that withholds it, or sends a wrong one, is disconnected."""
+        net = constants.net
+        cp = net.max_checkpoint()
+        if net.DIFFICULTY_RULE == "bitcoin" or not net.CHECK_POW:
+            return
+        if cp + 1 < net.DIGISHIELD.start_height:  # a run without checkpoints: not supported
+            raise GracefulDisconnect(f"{net.NET_NAME}: this wallet checks blocks only from {net.DIGISHIELD.start_height} "
+                                     f"on; a run without checkpoints at or above it is not supported")
+        if cp == 0:
+            return
+        chain = self._blockchain
+        if chain.read_header(cp) is not None and chain.read_header(cp - CHUNK_SIZE + 1) is not None:
+            return
+        await self.request_chunk_below_max_checkpoint(height=cp)
+        # it returns at once when the group is being fetched elsewhere (the payment verifier): look again
+        if chain.read_header(cp) is None or chain.read_header(cp - CHUNK_SIZE + 1) is None:
+            raise GracefulDisconnect("the group below the last checkpoint is not stored yet")
 
     async def _fast_forward_chain(
         self,
@@ -1062,7 +1096,8 @@ class Interface(Logger):
             num_headers = 0
             for index, task in tasks:
                 headers = await task
-                conn = self._blockchain.connect_chunk(index, data=b"".join(blockchain.pad_header(h) for h in headers))
+                conn = self._blockchain.connect_chunk(index, data=b"".join(blockchain.pad_header(h) for h in headers),
+                                                      proofs=_proofs_of(headers, index * CHUNK_SIZE))
                 if not conn:
                     break
                 num_headers += len(headers)
@@ -1213,7 +1248,7 @@ class Interface(Logger):
             header_hex = assert_dict_contains_field(resp_header, field_name='hex')
             header_bytes = _to_basic_header(bfh(header_hex), height)
             assert len(resp_header) == 2, f"resp_header contains redundant fields. got {resp_header.keys()}"
-            header_dict = blockchain.deserialize_header(header_bytes, height)
+            header_dict = blockchain.deserialize_server_header(header_bytes, height)
             # process header
             if height < constants.net.max_checkpoint():
                 raise GracefulDisconnect(
@@ -1265,6 +1300,7 @@ class Interface(Logger):
     ) -> Tuple[ChainResolutionMode, int]:
         if next_height is None:
             next_height = self.tip
+        await self._fetch_pow_context()
         last = None  # type: Optional[ChainResolutionMode]
         while last is None or height <= next_height:
             prev_last, prev_height = last, height
