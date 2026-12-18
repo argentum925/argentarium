@@ -717,6 +717,22 @@ ApplicationWindow
     }
 
     Connections {
+        // argentum: why the wallet cannot follow the chain (electrum/argentum_warnings.py), once per change
+        target: Network
+        function onArgentumWarningChanged() {
+            if (Network.argentumWarning == '')
+                return
+            var dialog = app.messageDialog.createObject(app, {
+                title: qsTr('Warning'),
+                iconSource: Qt.resolvedUrl('../../icons/warning.png'),
+                text: Network.argentumWarning
+            })
+            dialog.open()
+        }
+        Component.onCompleted: onArgentumWarningChanged()  // a problem found before the window opened
+    }
+
+    Connections {
         target: Daemon
         function onWalletRequiresPassword(name, path) {
             console.log('wallet requires password')

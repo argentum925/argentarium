@@ -61,6 +61,13 @@ else
     "$CONTRIB"/make_libusb.sh || fail "Could not build libusb"
 fi
 
+# argentum: the proof-of-work hashes (contrib/argpow); build.sh runs the known answers on the DLL under wine
+if [ -f "$DLL_TARGET_DIR/libargpow.dll" ]; then
+    info "libargpow already built, skipping"
+else
+    "$CONTRIB"/argpow/build.sh "$DLL_TARGET_DIR" || fail "Could not build libargpow"
+fi
+
 "$here/prepare-wine.sh" || fail "prepare-wine failed"
 
 info "Resetting modification time in C:\Python..."

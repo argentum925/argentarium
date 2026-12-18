@@ -15,11 +15,23 @@ SCRYPT, SHA256D, LYRA2RE2, GROESTL, ARGON2D, YESCRYPT = range(6)  # nVersion bit
 ALGO_NAMES = {SCRYPT: 'scrypt', SHA256D: 'sha256d', LYRA2RE2: 'lyra2re2', GROESTL: 'groestl', ARGON2D: 'argon2d',
               YESCRYPT: 'yescrypt'}
 
+def library_name() -> str:
+    """The file contrib/argpow/build.sh makes on this system."""
+    if sys.platform == 'win32':
+        return 'libargpow.dll'
+    if sys.platform == 'darwin':
+        return 'libargpow.dylib'
+    return 'libargpow.so'
+
+
 def _default_library_paths() -> list:
+    name = library_name()
     return [p for p in (
         os.environ.get('ELECTRUM_ARGPOW_LIBRARY'),
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), 'libargpow.so'),
-        'libargpow.so',  # the system's search path, e.g. an Android package
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), name),  # from source: build.sh's default output
+        # a PyInstaller app (Windows, macOS): its spec puts electrum/*.dll and *.dylib in the bundle's top folder
+        os.path.join(sys._MEIPASS, name) if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS') else None,
+        name,  # the system's search path: the AppImage's usr/lib (LD_LIBRARY_PATH), an Android package
     ) if p]
 
 
@@ -84,6 +96,9 @@ def pow_hash(algo: int, header: bytes) -> bytes:
     if algo == SHA256D:
         return hashlib.sha256(hashlib.sha256(header).digest()).digest()
     if algo == SCRYPT:
+        if not hasattr(hashlib, 'scrypt'):  # hashlib.py: "OpenSSL's scrypt requires OpenSSL 1.1+"
+            raise ArgpowLibraryMissing('this Python has no hashlib.scrypt (it needs OpenSSL 1.1 or newer), so scrypt '
+                                       'blocks cannot be checked. Use a Python built with OpenSSL 1.1 or newer')
         return hashlib.scrypt(header, salt=header, n=1024, r=1, p=1, dklen=32)
     if algo not in ALGO_NAMES:
         raise ValueError(f'no proof-of-work hash for algorithm {algo}')
@@ -191,6 +206,19 @@ def self_test() -> None:
             raise ArgpowWrongHash(f'{ALGO_NAMES[algo]} gives {got}, argentum gives {want}')
 
 
+def library_problem() -> Optional[str]:
+    """None when all six algorithms give argentum's known answers here; otherwise why not, in words for the user."""
+    try:
+        self_test()
+    except ArgpowLibraryMissing as e:
+        return str(e)
+    except ArgpowWrongHash as e:
+        return f'libargpow gives wrong hashes ({e}). Rebuild it with contrib/argpow/build.sh'
+    except ValueError as e:  # the library refused an algorithm it must have
+        return f'{e}. Rebuild it with contrib/argpow/build.sh'
+    return None
+
+
 PREV_WORK_DECAY_BLOCKS = 100  # src/chain.h
 
 
@@ -244,6 +272,6 @@ if __name__ == '__main__':
     # contrib/argpow/build.sh: check the library that was just built, and only that file
     LIBRARY_PATHS[:] = sys.argv[1:2]
     if not LIBRARY_PATHS:
-        sys.exit('use: argpow.py <path of libargpow.so>')
+        sys.exit('use: argpow.py <path of the built libargpow>')
     self_test()
     print(f'{LIBRARY_PATHS[0]}: 6 of 6 known answers')

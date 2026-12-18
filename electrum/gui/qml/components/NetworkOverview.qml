@@ -48,6 +48,14 @@ Pane {
                 id: contentLayout
                 width: parent.width
                 columns: 2
+                InfoTextArea {
+                    // argentum: why the wallet cannot follow the chain (electrum/argentum_warnings.py)
+                    Layout.columnSpan: 2
+                    Layout.fillWidth: true
+                    visible: Network.argentumWarning != ''
+                    text: Network.argentumWarning
+                    iconStyle: InfoTextArea.IconStyle.Warn
+                }
                 Heading {
                     Layout.columnSpan: 2
                     text: qsTr('On-chain')

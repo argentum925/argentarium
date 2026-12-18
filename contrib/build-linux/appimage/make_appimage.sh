@@ -97,6 +97,15 @@ fi
 cp -f "$DLL_TARGET_DIR/libZXing.so" "$APPDIR/usr/lib/" || fail "Could not copy zxing-cpp to its destination"
 
 
+# argentum: the proof-of-work hashes (contrib/argpow); found by name on LD_LIBRARY_PATH (apprun.sh)
+if [ -f "$DLL_TARGET_DIR/libargpow.so" ]; then
+    info "libargpow already built, skipping"
+else
+    "$CONTRIB"/argpow/build.sh "$DLL_TARGET_DIR" || fail "Could not build libargpow"
+fi
+cp -f "$DLL_TARGET_DIR/libargpow.so" "$APPDIR/usr/lib/" || fail "Could not copy libargpow to its destination"
+
+
 appdir_python() {
     env \
         PYTHONNOUSERSITE=1 \

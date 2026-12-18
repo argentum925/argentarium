@@ -14,6 +14,7 @@ include contrib/*.sh
 graft electrum
 graft tests
 graft contrib/udev
+graft contrib/argpow
 
 exclude electrum/*.so
 exclude electrum/*.so.0

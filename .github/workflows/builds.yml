@@ -50,7 +50,7 @@ jobs:
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae  # v5.0.5
         with:
           path: contrib/build-wine/.cache/win*/build
-          key: wine-build-${{ hashFiles('contrib/make_libsecp256k1.sh', 'contrib/make_libusb.sh', 'contrib/make_zxing.sh', 'contrib/build-wine/**') }}
+          key: wine-build-${{ hashFiles('contrib/make_libsecp256k1.sh', 'contrib/make_libusb.sh', 'contrib/make_zxing.sh', 'contrib/argpow/**', 'contrib/build-wine/**') }}
 
       - name: Build Windows binaries
         run: ./contrib/build-wine/build.sh
@@ -109,7 +109,7 @@ jobs:
           path: |
             .buildozer_qml/android/platform/build-${{ env.APK_ARCH }}/packages
             .buildozer_qml/android/platform/build-${{ env.APK_ARCH }}/build
-          key: android-buildozer-${{ env.APK_ARCH }}-${{ hashFiles('contrib/android/**', '!contrib/android/.cache') }}
+          key: android-buildozer-${{ env.APK_ARCH }}-${{ hashFiles('contrib/android/**', 'contrib/argpow/**', '!contrib/android/.cache') }}
 
       - name: Build APK (debug)
         run: ./contrib/android/build.sh qml "$APK_ARCH" debug
@@ -147,7 +147,7 @@ jobs:
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae  # v5.0.5
         with:
           path: contrib/build-linux/appimage/.cache/appimage
-          key: appimage-build-${{ hashFiles('contrib/make_libsecp256k1.sh', 'contrib/make_zxing.sh', 'contrib/build-linux/appimage/**') }}
+          key: appimage-build-${{ hashFiles('contrib/make_libsecp256k1.sh', 'contrib/make_zxing.sh', 'contrib/argpow/**', 'contrib/build-linux/appimage/**') }}
 
       - name: Build AppImage
         run: ./contrib/build-linux/appimage/build.sh

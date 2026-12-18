@@ -966,6 +966,18 @@ class TestArgentumPowHashes(ArgentumTestCase):
         self.assertNotEqual(0, r.returncode)
         self.assertIn("ArgpowLibraryMissing", r.stderr)
 
+    def test_android_recipe_builds_the_pinned_source(self):
+        # contrib/android/p4a_recipes/libargpow downloads argentum's source and runs build.sh on it: both must name the
+        # same commit, and the app's requirements must name the recipe, or the APK is built without the library
+        root = os.path.dirname(os.path.dirname(os.path.abspath(argpow.__file__)))
+        with open(os.path.join(root, "contrib", "argpow", "build.sh")) as f:
+            pinned = re.search(r'^ARGENTUM_VERSION="([0-9a-f]{40})"', f.read(), re.M).group(1)
+        with open(os.path.join(root, "contrib", "android", "p4a_recipes", "libargpow", "__init__.py")) as f:
+            self.assertIn(f'version = "{pinned}"', f.read())
+        with open(os.path.join(root, "contrib", "android", "buildozer_qml.spec")) as f:
+            requirements = re.search(r'^requirements =\n((?:[ \t]+\S.*\n)+)', f.read(), re.M).group(1)
+        self.assertIn("libargpow", [r.strip(" ,\t") for r in requirements.splitlines()])
+
     def test_environment_names_the_library_first(self):
         # no module reload: a reload makes new classes, and objects made from the old ones (constants.py) stop comparing equal
         with mock.patch.dict(os.environ, {"ELECTRUM_ARGPOW_LIBRARY": "/somewhere/libargpow.so"}):
@@ -980,6 +992,20 @@ class TestArgentumPowHashes(ArgentumTestCase):
             argpow.pow_hash(6, self.HEADER)  # verushash: reserved, not decoded
         with self.assertRaises(ValueError):
             argpow.pow_hash(argpow.SCRYPT, self.HEADER[:79])
+
+    def test_library_name_per_platform(self):
+        # the names contrib/argpow/build.sh writes; a PyInstaller app (its spec puts electrum/*.dll, *.dylib in the bundle's
+        # top folder) also looks there
+        package = os.path.dirname(argpow.__file__)
+        with mock.patch.dict(os.environ, {}):
+            os.environ.pop("ELECTRUM_ARGPOW_LIBRARY", None)
+            for platform, name in (("linux", "libargpow.so"), ("win32", "libargpow.dll"), ("darwin", "libargpow.dylib")):
+                with self.subTest(platform=platform), mock.patch.object(argpow.sys, "platform", platform):
+                    self.assertEqual([os.path.join(package, name), name], argpow._default_library_paths())
+                    with mock.patch.object(argpow.sys, "frozen", True, create=True), \
+                            mock.patch.object(argpow.sys, "_MEIPASS", "/bundle", create=True):
+                        self.assertEqual([os.path.join(package, name), os.path.join("/bundle", name), name],
+                                         argpow._default_library_paths())
 
     def test_missing_library_is_an_error(self):
         with mock.patch.object(argpow, "_lib", None), \
@@ -1931,6 +1957,7 @@ class TestArgentumDifficultyFromServer(ArgentumTestCase):
         self.assertEqual(self.tip, chain.height())
         self.assertEqual(block_id(self.raws[0]), chain.get_hash(self.FIRST))  # the group is stored
         self.assertEqual(block_id(self.raws[-1]), chain.get_hash(self.tip))
+        self.assertEqual({}, self.network.argentum_warnings.get())  # a normal sync shows no warning
         merge_mined = [self.FIRST + i for i, raw in enumerate(self.raws) if i >= 2016 and raw[1] & 0x01]
         # each merge-mined header reaches the work check (some more than once: the client looks at the first header
         # after the checkpoint again), and no other header does
@@ -2411,7 +2438,8 @@ class TestArgentumGuiHelpers(ArgentumTestCase):
 
     def test_qml_amount_field(self):
         from electrum.gui.qml.qeconfig import QEConfig
-        qeconfig = QEConfig(SimpleConfig({'electrum_path': self.electrum_path}))
+        with mock.patch.object(QEConfig, "instance", None):  # QEConfig allows one: leave none behind for other tests
+            qeconfig = QEConfig(SimpleConfig({'electrum_path': self.electrum_path}))
         self.assertIn("{0,8}", qeconfig._btcAmountRegex().pattern())
 
     def test_qml_units(self):
@@ -2419,6 +2447,114 @@ class TestArgentumGuiHelpers(ArgentumTestCase):
         with open(path, encoding="utf-8") as f:
             units = re.search(r"_baseunits: (\[.*\])", f.read()).group(1)
         self.assertEqual(util.base_units_list, json.loads(units.replace("'", '"')))
+
+
+class TestArgentumWarnings(ArgentumTestCase):
+    """Problems that stop the wallet from following argentum's chain are shown to the user: libargpow missing or
+    hashing wrongly."""
+
+    def hidden_library(self):
+        return mock.patch.multiple(argpow, _lib=None, LIBRARY_PATHS=["/nonexistent/libargpow.so"])
+
+    def wrong_library(self, value: int):
+        lib = mock.Mock()
+        lib.argpow_hash.return_value = value  # 0: output left zero, a wrong hash; -1: the library refuses
+        return mock.patch.object(argpow, "_lib", lib)
+
+    def test_library_problem(self):
+        self.assertIsNone(argpow.library_problem())  # the real library
+        with self.hidden_library():
+            self.assertIn("libargpow is missing", argpow.library_problem())
+        with self.wrong_library(0):
+            self.assertIn("lyra2re2 gives", argpow.library_problem())
+        with self.wrong_library(-1):
+            self.assertIn("could not hash", argpow.library_problem())
+
+    def test_python_without_scrypt(self):
+        # hashlib has scrypt only when Python's OpenSSL has it (hashlib.py: "OpenSSL's scrypt requires OpenSSL 1.1+")
+        no_scrypt = SimpleNamespace(sha256=argpow.hashlib.sha256)
+        with mock.patch.object(argpow, "hashlib", no_scrypt):
+            with self.assertRaises(argpow.ArgpowLibraryMissing):  # "cannot tell", as for a missing libargpow
+                argpow.pow_hash(argpow.SCRYPT, argpow.KNOWN_ANSWER_HEADER)
+            self.assertIn("hashlib.scrypt", argpow.library_problem())
+            self.assertTrue(argpow.pow_hash(argpow.SHA256D, argpow.KNOWN_ANSWER_HEADER))
+
+    def test_library_warning(self):
+        from electrum.argentum_warnings import ArgentumWarnings, LIBRARY
+        warnings = ArgentumWarnings()
+        with mock.patch.object(util, "trigger_callback") as events:
+            warnings.check_library()
+            self.assertEqual({}, warnings.get())  # the real library
+            self.assertEqual([], events.call_args_list)
+            for problem in (self.hidden_library(), self.wrong_library(0), self.wrong_library(-1)):
+                with problem:
+                    warnings.check_library()
+                self.assertIn(LIBRARY, warnings.get())
+            self.assertIn("libargpow", warnings.get()[LIBRARY])
+            self.assertIn("contrib/argpow/build.sh", warnings.get()[LIBRARY])  # how a user running from source fixes it
+            events.reset_mock()
+            with self.wrong_library(-1):
+                warnings.check_library()  # the same problem again: no new event
+            self.assertEqual([], events.call_args_list)
+            warnings.check_library()  # the library is back
+            self.assertEqual({}, warnings.get())
+            self.assertEqual([mock.call('argentum_warning')], events.call_args_list)
+
+    def test_no_library_warning_where_work_is_not_checked(self):
+        from electrum.argentum_warnings import ArgentumWarnings
+        for net in (constants.ArgentumTestnet, constants.BitcoinMainnet):  # testnet: work not checked; Bitcoin: hashlib
+            with self.subTest(net=net.NET_NAME):
+                net.set_as_network()
+                warnings = ArgentumWarnings()
+                with self.hidden_library():
+                    warnings.check_library()
+                self.assertEqual({}, warnings.get())
+
+    async def test_network_checks_the_library_at_start(self):
+        from electrum import network as network_module
+        from electrum.argentum_warnings import LIBRARY
+        from electrum.commands import Commands
+        config = SimpleConfig({'electrum_path': self.electrum_path})
+        with mock.patch.object(network_module, "_INSTANCE", None), self.hidden_library():
+            network = Network(config)
+        self.assertIn(LIBRARY, network.argentum_warnings.get())
+        info = await Commands(config=config, network=network).getinfo()
+        self.assertEqual([network.argentum_warnings.get()[LIBRARY]], info['argentum_warnings'])
+        with mock.patch.object(network_module, "_INSTANCE", None):
+            network = Network(config)
+        self.assertEqual({}, network.argentum_warnings.get())
+        self.assertEqual([], (await Commands(config=config, network=network).getinfo())['argentum_warnings'])
+
+    async def test_qml_network_shows_the_warning(self):  # async: the event needs the running loop
+        from electrum.argentum_warnings import ArgentumWarnings
+        from electrum.gui.qml.qeconfig import QEConfig
+        from electrum.gui.qml.qenetwork import QENetwork
+        warnings = ArgentumWarnings()
+        stub = SimpleNamespace(get_local_height=lambda: 0, get_server_height=lambda: 0, argentum_warnings=warnings)
+        with mock.patch.object(QEConfig, "instance", None):  # its own: QEConfig allows one, and other tests make one
+            QEConfig(SimpleConfig({'electrum_path': self.electrum_path}))
+            qenetwork = QENetwork(stub)
+        # delete it here: left to the garbage collector, its destroyed signal runs on_destroy on a half-collected
+        # object and the process crashes at exit; in the app it has a parent and lives until exit
+        from PyQt6 import sip
+        self.addCleanup(sip.delete, qenetwork)
+        changes = []
+        qenetwork.argentumWarningChanged.connect(lambda: changes.append(qenetwork.argentumWarning))
+        self.assertEqual("", qenetwork.argentumWarning)
+        with self.hidden_library():
+            warnings.check_library()
+        qenetwork.on_event_argentum_warning()
+        self.assertIn("mining work", qenetwork.argentumWarning)
+        qenetwork.on_event_argentum_warning()  # unchanged: no signal
+        with mock.patch.object(QEConfig, "instance", None):  # a GUI started while a warning stands shows it at once
+            QEConfig(SimpleConfig({'electrum_path': self.electrum_path}))
+            started_late = QENetwork(stub)
+        self.addCleanup(sip.delete, started_late)
+        self.assertIn("mining work", started_late.argentumWarning)
+        warnings.check_library()  # the library is found again: the warning goes
+        qenetwork.on_event_argentum_warning()
+        self.assertEqual("", qenetwork.argentumWarning)
+        self.assertEqual(2, len(changes))
 
 
 class TestArgentumOutsideServices(ArgentumTestCase):

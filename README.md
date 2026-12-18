@@ -25,6 +25,7 @@ is a TL;DR:
 $ sudo apt-get install libsecp256k1-dev
 $ ELECTRUM_ECC_DONT_COMPILE=1 python3 -m pip install --user ".[gui,crypto]"
 ```
+and build libargpow (see below).
 
 ### Not pure-python dependencies
 
@@ -59,6 +60,24 @@ If you opt out of the compilation, you need to provide libsecp in another way, e
 ```
 $ sudo apt-get install libsecp256k1-dev
 ```
+
+#### libargpow (argentum's proof-of-work hashes)
+
+To check the mining work of argentum blocks, libargpow is a required dependency: argentum's own code for
+the lyra2re2, groestl, argon2d and yescrypt hashes.
+From source, build it (this needs git and a C++ compiler; the script fetches argentum's source at a fixed commit):
+```
+$ sudo apt-get install git g++
+$ ./contrib/argpow/build.sh
+```
+This puts `libargpow.so` in the `electrum/` folder, where `./run_electrum` and an editable install
+(`pip install -e .`) find it, and checks it against argentum's known answers. For any other install,
+build it into a folder of your choice and name the file in `ELECTRUM_ARGPOW_LIBRARY`:
+```
+$ ./contrib/argpow/build.sh ~/.local/lib/argpow
+$ export ELECTRUM_ARGPOW_LIBRARY=~/.local/lib/argpow/libargpow.so
+```
+Without it, Electrum shows a warning and cannot follow the chain.
 
 #### cryptography
 

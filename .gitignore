@@ -41,6 +41,7 @@ contrib/osx/build-venv/
 contrib/android/android_debug.keystore
 contrib/android/.cache/
 contrib/secp256k1/
+contrib/argentum/
 contrib/libusb/
 contrib/.venv_make_packages/
 

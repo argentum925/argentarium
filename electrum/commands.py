@@ -261,7 +261,8 @@ class Commands(Logger):
             'connected': self.network.is_connected(),
             'auto_connect': net_params.auto_connect,
             'version': ELECTRUM_VERSION,
-            'fee_estimates': self.network.fee_estimates.get_data()
+            'fee_estimates': self.network.fee_estimates.get_data(),
+            'argentum_warnings': list(self.network.argentum_warnings.get().values()),  # problems that stop syncing
         }
         return response
 

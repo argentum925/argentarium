@@ -31,6 +31,7 @@ class QENetwork(QObject, QtEventListener):
     feeHistogramUpdated = pyqtSignal()
     chaintipsChanged = pyqtSignal()
     isLaggingChanged = pyqtSignal()
+    argentumWarningChanged = pyqtSignal()  # argentum: electrum/argentum_warnings.py
     gossipUpdated = pyqtSignal()
 
     # shared signal for static properties
@@ -43,6 +44,7 @@ class QENetwork(QObject, QtEventListener):
     _network_status = ""
     _chaintips = 1
     _islagging = False
+    _argentum_warning = ""
     _fee_histogram = []
     _gossipPeers = 0
     _gossipUnknownChannels = 0
@@ -57,6 +59,7 @@ class QENetwork(QObject, QtEventListener):
         self._serverListModel = None
         self._height = network.get_local_height()  # init here, update event can take a while
         self._server_height = network.get_server_height()  # init here, update event can take a while
+        self._argentum_warning = "\n\n".join(network.argentum_warnings.get().values())
         self.register_callbacks()
         self.destroyed.connect(lambda: self.on_destroy())
 
@@ -126,6 +129,13 @@ class QENetwork(QObject, QtEventListener):
             self._logger.debug('lagging changed: %s', str(server_lag > 1))
             self._islagging = server_lag > 1
             self.isLaggingChanged.emit()
+
+    @event_listener
+    def on_event_argentum_warning(self, *args):
+        text = "\n\n".join(self.network.argentum_warnings.get().values())
+        if text != self._argentum_warning:
+            self._argentum_warning = text
+            self.argentumWarningChanged.emit()
 
     @event_listener
     def on_event_status(self, *args):
@@ -255,6 +265,11 @@ class QENetwork(QObject, QtEventListener):
     @pyqtProperty(bool, notify=isLaggingChanged)
     def isLagging(self):
         return self._islagging
+
+    @pyqtProperty(str, notify=argentumWarningChanged)
+    def argentumWarning(self):
+        """argentum: why the wallet cannot follow the chain, or empty."""
+        return self._argentum_warning
 
     @pyqtProperty(bool, notify=dataChanged)
     def isTestNet(self):

@@ -203,6 +203,7 @@ class ElectrumWindow(QMainWindow, MessageBoxMixin, Logger, QtEventListener):
 
         self.create_status_bar()
         self.need_update = threading.Event()
+        self._argentum_warnings_shown = set()  # argentum: kinds already shown in a dialog (update_status)
 
         self.completions = QStringListModel()
 
@@ -504,6 +505,10 @@ class ElectrumWindow(QMainWindow, MessageBoxMixin, Logger, QtEventListener):
 
     @qt_event_listener
     def on_event_network_updated(self, *args):
+        self.update_status()
+
+    @qt_event_listener
+    def on_event_argentum_warning(self, *args):
         self.update_status()
 
     @qt_event_listener
@@ -1095,6 +1100,16 @@ class ElectrumWindow(QMainWindow, MessageBoxMixin, Logger, QtEventListener):
             else:
                 network_text = _("Not connected")
             icon = read_QIcon("status_disconnected.png")
+
+        # argentum: a problem that stops the wallet from following the chain (electrum/argentum_warnings.py)
+        argentum_warnings = self.network.argentum_warnings.get() if self.network else {}
+        if argentum_warnings:
+            network_text = _("Warning: this wallet cannot follow the chain")
+            balance_text = f"{balance_text}  {network_text}" if balance_text else ""
+            icon = read_QIcon("status_lagging.png")
+        for kind in argentum_warnings.keys() - self._argentum_warnings_shown:  # one dialog per problem, until it goes
+            QTimer.singleShot(0, partial(self.show_warning, argentum_warnings[kind], title=_("Warning")))
+        self._argentum_warnings_shown = set(argentum_warnings)
 
         if self.tray:
             # note: don't include balance in systray tooltip, as some OSes persist tooltips,

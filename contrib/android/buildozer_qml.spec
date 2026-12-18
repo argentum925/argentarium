@@ -77,7 +77,8 @@ requirements =
     pycryptodomex,
     pyqt6sip,
     pyqt6,
-    libzxing
+    libzxing,
+    libargpow
 
 # (str) Presplash of the application
 presplash.filename = %(source.dir)s/electrum/gui/icons/electrum_presplash.png

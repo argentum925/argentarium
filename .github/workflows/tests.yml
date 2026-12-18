@@ -98,6 +98,9 @@ jobs:
           ./contrib/make_libsecp256k1.sh
           mkdir -p contrib/_saved_secp256k1_build
           cp electrum/libsecp256k1.so.* contrib/_saved_secp256k1_build/
+      - name: Build libargpow
+        # argentum's proof-of-work hashes; build.sh runs the known answers on the file it builds
+        run: sh contrib/argpow/build.sh
       - name: Install Qt/QML runtime deps
         run: |
           sudo apt-get update
@@ -169,6 +172,9 @@ jobs:
           ./contrib/make_libsecp256k1.sh
           mkdir -p contrib/_saved_secp256k1_build
           cp electrum/libsecp256k1.so.* contrib/_saved_secp256k1_build/
+      - name: Build libargpow
+        # argentum's proof-of-work hashes; build.sh runs the known answers on the file it builds
+        run: sh contrib/argpow/build.sh
       - name: Install Qt/QML runtime deps
         run: |
           sudo apt-get update
