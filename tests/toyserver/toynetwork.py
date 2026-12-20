@@ -5,7 +5,7 @@
 import asyncio
 
 from electrum import blockchain, util, network
-from electrum.argentum_warnings import ArgentumWarnings
+from electrum.argentum_warnings import argentumWarnings
 from electrum.blockchain import Blockchain
 from electrum.fee_policy import FeeTimeEstimates, FEE_ETA_TARGETS
 from electrum.interface import Interface, ServerAddr
@@ -40,7 +40,7 @@ class ToyNetwork:
         self.debug = True
         self.bhi_lock = util.AsyncPriorityLock()
         self.interface = None  # type: Interface | None
-        self.argentum_warnings = ArgentumWarnings()  # argentum: as Network's (electrum/argentum_warnings.py)
+        self.argentum_warnings = argentumWarnings()  # argentum: as Network's (electrum/argentum_warnings.py)
 
         self.relay_fee = None  # type: int | None  # sat/kbyte, set from the server on connect
         self.fee_estimates = FeeTimeEstimates()

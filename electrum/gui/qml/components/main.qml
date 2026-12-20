@@ -603,7 +603,7 @@ ApplicationWindow
             stack.pop()
         } else {
             var dialog = app.messageDialog.createObject(app, {
-                title: qsTr('Close Electrum?'),
+                title: qsTr('Close argentarium?'),
                 yesno: true
             })
             dialog.accepted.connect(function() {

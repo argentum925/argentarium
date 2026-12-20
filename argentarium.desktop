@@ -1,0 +1,24 @@
+# If you want argentarium to appear in a Linux app launcher ("start menu"), install this by doing:
+# sudo desktop-file-install argentarium.desktop
+# Note: This assumes $HOME/.local/bin is in your $PATH
+
+[Desktop Entry]
+Comment=Lightweight argentum client, based on Electrum
+Exec=argentarium %u
+GenericName[en_US]=argentum wallet
+GenericName=argentum wallet
+Icon=argentarium
+Name[en_US]=argentarium
+Name=argentarium
+Categories=Finance;Network;
+StartupNotify=true
+StartupWMClass=argentarium
+Terminal=false
+Type=Application
+MimeType=x-scheme-handler/argentum;x-scheme-handler/lightning;x-scheme-handler/lnurlp;x-scheme-handler/lnurlw;
+Actions=Testnet;
+Keywords=crypto;currency;argentum;ARG
+
+[Desktop Action Testnet]
+Exec=argentarium --argtestnet %u
+Name=Testnet mode

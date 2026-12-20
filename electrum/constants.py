@@ -58,9 +58,9 @@ def create_fallback_node_list(fallback_nodes_dict: dict[str, dict]) -> List[LNPe
     return fallback_nodes
 
 
-GIT_REPO_URL = "https://github.com/argentum925/electrum-arg"
-GIT_REPO_ISSUES_URL = "https://github.com/argentum925/electrum-arg/issues"
-RELEASE_NOTES_URL = "https://raw.githubusercontent.com/argentum925/electrum-arg/refs/heads/master/RELEASE-NOTES"
+GIT_REPO_URL = "https://github.com/argentum925/argentarium"
+GIT_REPO_ISSUES_URL = "https://github.com/argentum925/argentarium/issues"
+RELEASE_NOTES_URL = "https://raw.githubusercontent.com/argentum925/argentarium/refs/heads/master/RELEASE-NOTES"
 BIP39_WALLET_FORMATS = read_json('bip39_wallet_formats.json')
 
 
@@ -181,7 +181,7 @@ class AbstractNet:
 
 
 class BitcoinMainnet(AbstractNet):
-    # Kept for Electrum's own test suite. argentum is the default network (see ArgentumMainnet).
+    # Kept for Electrum's own test suite. argentum is the default network (see argentumMainnet).
 
     NET_NAME = "mainnet"
     TESTNET = False
@@ -304,7 +304,7 @@ class BitcoinMutinynet(BitcoinTestnet):
     LN_DNS_SEEDS = []
 
 
-class ArgentumMainnet(AbstractNet):
+class argentumMainnet(AbstractNet):
     """argentum (ARG). Values from argentum 5.26.2, src/kernel/chainparams.cpp and src/policy/policy.h.
 
     argentum is multi-algo (SHA256d, Scrypt, Lyra2REv2, Groestl, Argon2d, Yescrypt) with
@@ -410,7 +410,7 @@ class ArgentumMainnet(AbstractNet):
         return None
 
 
-class ArgentumTestnet(ArgentumMainnet):
+class argentumTestnet(argentumMainnet):
 
     NET_NAME = "argtestnet"
     _cached_default_servers = _cached_fallback_lnnodes = _cached_checkpoints = None  # not those of the parent class
@@ -441,7 +441,7 @@ class ArgentumTestnet(ArgentumMainnet):
         return cls.NET_NAME
 
 
-class ArgentumRegtest(ArgentumTestnet):
+class argentumRegtest(argentumTestnet):
     # SegWit is always active on regtest, but the wallet is tested there the way it runs on mainnet.
 
     NET_NAME = "argregtest"
@@ -471,4 +471,4 @@ assert len(NETS_LIST) == len(set([chain.cli_flag() for chain in NETS_LIST])), "c
 assert len(NETS_LIST) == len(set([chain.config_key() for chain in NETS_LIST])), "config_key must be unique for each concrete AbstractNet"
 
 # don't import net directly, import the module instead (so that net is singleton)
-net = ArgentumMainnet  # type: Type[AbstractNet]
+net = argentumMainnet  # type: Type[AbstractNet]

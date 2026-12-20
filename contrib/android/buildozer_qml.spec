@@ -1,13 +1,13 @@
 [app]
 
 # (str) Title of your application
-title = Electrum
+title = argentarium
 
 # (str) Package name
-package.name = Electrum
+package.name = argentarium
 
 # (str) Package domain (needed for android/ios packaging)
-package.domain = org.electrum
+package.domain = io.github.argentum925
 
 # (str) Source code where the main.py live
 source.dir = .
@@ -145,7 +145,7 @@ android.accept_sdk_license = True
 # OUYA-ODK/libs/*.jar
 #android.add_jars = foo.jar,bar.jar,path/to/more/*.jar
 
-android.add_jars = .buildozer/android/platform/*/build/libs_collections/Electrum/jar/*.jar
+android.add_jars = .buildozer/android/platform/*/build/libs_collections/argentarium/jar/*.jar
 
 
 # (list) List of Java files to add to the android project (can be java or a

@@ -35,20 +35,18 @@ info "apk building phase starts."
 # e.g. to allow simultaneous mainnet and testnet installs of the apk.
 # defaults:
 #
-#   export APP_PACKAGE_NAME=Electrum
-#   export APP_PACKAGE_DOMAIN=org.electrum
+#   export APP_PACKAGE_NAME=argentarium
+#   export APP_PACKAGE_DOMAIN=io.github.argentum925
 #
-# FIXME: changing "APP_PACKAGE_NAME" seems to require a clean rebuild of ".buildozer/".
-#        However, even with a clean build, the build appears to break in the final stages (~4.7.0).
+# FIXME: changing "APP_PACKAGE_NAME" requires a clean rebuild of ".buildozer/": parts that are already built
+#        are skipped, but they are in folders that have the old name.
+#        "android.add_jars" in buildozer_qml.spec contains the name too, and has to be changed with it.
 #        To avoid these issues; only change "APP_PACKAGE_DOMAIN" instead.
 #
-# So, in particular, to build testnet APKs, simply uncomment one of the following at a time (per-build):
+# So, in particular, to build testnet APKs, simply uncomment the following:
 #
-# Testnet3
-#export APP_PACKAGE_DOMAIN=org.electrum.testnet
-#
-# Testnet4
-#export APP_PACKAGE_DOMAIN=org.electrum.testnet4
+# argentum testnet
+#export APP_PACKAGE_DOMAIN=io.github.argentum925.argtestnet
 
 if [ $CI ]; then
     # override log level specified in buildozer.spec to "debug":

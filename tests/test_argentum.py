@@ -1,3 +1,4 @@
+import ast
 import asyncio
 import base64
 import collections
@@ -5,6 +6,10 @@ import dataclasses
 import importlib.util
 import json
 import logging
+import filecmp
+import pathlib
+import shutil
+import tempfile
 import os
 import re
 import struct
@@ -68,14 +73,14 @@ with open(os.path.join(os.path.dirname(__file__), "argentum_key_io_valid.json"))
     KEY_IO_VALID = json.load(f)
 
 NETS = {
-    'main': constants.ArgentumMainnet,
-    'test': constants.ArgentumTestnet,
-    'regtest': constants.ArgentumRegtest,
+    'main': constants.argentumMainnet,
+    'test': constants.argentumTestnet,
+    'regtest': constants.argentumRegtest,
 }
 
 
-class ArgentumTestCase(ElectrumTestCase):
-    NET = constants.ArgentumMainnet
+class argentumTestCase(ElectrumTestCase):
+    NET = constants.argentumMainnet
 
     def setUp(self):
         super().setUp()
@@ -87,19 +92,22 @@ class ArgentumTestCase(ElectrumTestCase):
         super().tearDown()
 
 
-class TestArgentumNetwork(ArgentumTestCase):
+class TestNetwork(argentumTestCase):
 
     def test_default_network(self):
         config = SimpleConfig({'electrum_path': self.electrum_path})
-        self.assertIs(constants.ArgentumMainnet, config.get_selected_chain())
-        self.assertIsNone(constants.ArgentumMainnet.datadir_subdir())
+        self.assertIs(constants.argentumMainnet, config.get_selected_chain())
+        self.assertIsNone(constants.argentumMainnet.datadir_subdir())
 
-    def test_data_folder_is_not_the_one_of_bitcoin_electrum(self):
-        env = {k: os.environ.pop(k) for k in ("ELECTRUMDIR",) if k in os.environ}
-        try:
-            self.assertNotIn(os.path.basename(util.user_dir()), (".electrum", "Electrum"))
-        finally:
-            os.environ.update(env)
+    def test_data_folder(self):
+        # its own, or it would open the wallets of Bitcoin's Electrum
+        for name, env, want in (("posix", {"HOME": "home"}, os.path.join("home", ".argentarium")),
+                                ("nt", {"APPDATA": "roaming", "LOCALAPPDATA": "local"}, os.path.join("roaming", "argentarium")),
+                                ("nt", {"LOCALAPPDATA": "local"}, os.path.join("local", "argentarium"))):
+            with self.subTest(env=env), mock.patch.object(util.platform, "is_android", lambda: False), \
+                    mock.patch.object(util, "os", mock.Mock(name=name, environ=env, path=os.path)) as fake_os:
+                fake_os.name = name
+                self.assertEqual(want, util.user_dir())
 
     def test_genesis(self):
         self.assertEqual(constants.net.GENESIS, hash_raw_header(GENESIS_HEADER))
@@ -152,7 +160,7 @@ class TestArgentumNetwork(ArgentumTestCase):
         constants.BitcoinMainnet.set_as_network()
         sig = bitcoin.ecdsa_sign_usermessage(key, "x", is_compressed=True)
         addr = bitcoin.pubkey_to_address('p2pkh', key.get_public_key_hex())
-        constants.ArgentumMainnet.set_as_network()
+        constants.argentumMainnet.set_as_network()
         self.assertTrue(bitcoin.verify_usermessage_with_address(addr, sig, b"x", net=constants.BitcoinMainnet))
 
     def test_uri(self):
@@ -182,7 +190,7 @@ class TestArgentumNetwork(ArgentumTestCase):
             util.base_unit_name_to_decimal_point(unit)
 
 
-class TestArgentumNoSegwit(ArgentumTestCase):
+class TestNoSegwit(argentumTestCase):
     """SegWit is not active on argentum mainnet: anyone could spend the coins of a SegWit address."""
     KEY = "PQ9NLmP8ARnxEUt2ihJLKCZ5tsdumoRPmLRPtq3PTZQSRFVo5s7W"
 
@@ -237,7 +245,7 @@ class TestArgentumNoSegwit(ArgentumTestCase):
         # control: the plain key, and the SegWit key once the switch is on
         good, bad = keystore.Imported_KeyStore({}).import_private_keys([self.KEY, 'p2pkh:' + self.KEY], None)
         self.assertEqual((2, 0), (len(good), len(bad)))
-        type('On', (constants.ArgentumMainnet,), {'SEGWIT_ENABLED': True}).set_as_network()
+        type('On', (constants.argentumMainnet,), {'SEGWIT_ENABLED': True}).set_as_network()
         self.assertTrue(bitcoin.is_private_key(f"p2wpkh:{self.KEY}"))
 
     def test_address_creation(self):
@@ -257,9 +265,9 @@ class TestArgentumNoSegwit(ArgentumTestCase):
                          bitcoin.script_to_address(bytes.fromhex("0014b905490a7c38cd216b3bb2dceb0a9b7eea819405")))
 
 
-class TestArgentumFees(ArgentumTestCase):
+class TestFees(argentumTestCase):
 
-    ARG_NETS = (constants.ArgentumMainnet, constants.ArgentumTestnet, constants.ArgentumRegtest)
+    ARG_NETS = (constants.argentumMainnet, constants.argentumTestnet, constants.argentumRegtest)
 
     def test_relay_fee(self):
         # flat: no server can raise or lower it
@@ -309,7 +317,7 @@ class TestArgentumFees(ArgentumTestCase):
         self.assertEqual(3, len(fee_policy.FeeMethod.slider_values()))
 
     async def test_no_estimates_are_asked_for(self):
-        for net, asked in ((constants.ArgentumMainnet, False), (constants.BitcoinMainnet, True)):
+        for net, asked in ((constants.argentumMainnet, False), (constants.BitcoinMainnet, True)):
             net.set_as_network()
             with self.subTest(net=net.NET_NAME):
                 interface = mock.Mock(get_estimatefee=mock.AsyncMock(return_value=1000), fee_estimates_eta={},
@@ -330,7 +338,7 @@ class TestArgentumFees(ArgentumTestCase):
         except ImportError:
             self.skipTest("needs PyQt6")
         app = QApplication.instance() or QApplication([])
-        for net, shown in ((constants.ArgentumMainnet, False), (constants.BitcoinMainnet, True)):
+        for net, shown in ((constants.argentumMainnet, False), (constants.BitcoinMainnet, True)):
             net.set_as_network()
             window = QWidget()
             rates = []
@@ -399,8 +407,8 @@ class TestArgentumFees(ArgentumTestCase):
 
     async def test_no_replacement_of_payments(self):
         # argentum refuses every tx that conflicts with one in the mempool (doc/policy/mempool-replacements.md)
-        for net, possible in ((constants.ArgentumMainnet, False), (constants.ArgentumTestnet, False),
-                              (constants.ArgentumRegtest, False), (constants.BitcoinMainnet, True)):
+        for net, possible in ((constants.argentumMainnet, False), (constants.argentumTestnet, False),
+                              (constants.argentumRegtest, False), (constants.BitcoinMainnet, True)):
             net.set_as_network()
             wallet, tx, outputs = await self._sent_payment()
             with self.subTest(net=net.NET_NAME):
@@ -434,7 +442,7 @@ class TestArgentumFees(ArgentumTestCase):
         except ImportError:
             self.skipTest("needs PyQt6")
         app = QApplication.instance() or QApplication([])
-        for net, shown in ((constants.ArgentumMainnet, False), (constants.BitcoinMainnet, True)):
+        for net, shown in ((constants.argentumMainnet, False), (constants.BitcoinMainnet, True)):
             net.set_as_network()
             # only the part of the window that shows the details
             with self.subTest(net=net.NET_NAME), mock.patch.object(TxDialog, "__init__", lambda self: None):
@@ -457,7 +465,7 @@ class TestArgentumFees(ArgentumTestCase):
         self.assertFalse(child.is_rbf_enabled())
 
 
-class TestArgentumCheckpoints(ArgentumTestCase):
+class TestCheckpoints(argentumTestCase):
 
     def test_mainnet_list(self):
         checkpoints = constants.net.CHECKPOINTS
@@ -469,10 +477,10 @@ class TestArgentumCheckpoints(ArgentumTestCase):
 
     def test_other_networks_do_not_take_the_lists_of_mainnet(self):
         # the networks are subclasses of each other, and the lists are cached on the class
-        self.assertTrue(constants.ArgentumMainnet.CHECKPOINTS)
-        with mock.patch.object(constants.ArgentumMainnet, "_cached_default_servers", {"mainnet.example": {}}), \
-                mock.patch.object(constants.ArgentumMainnet, "_cached_fallback_lnnodes", ["mainnet"]):
-            for net in (constants.ArgentumTestnet, constants.ArgentumRegtest):
+        self.assertTrue(constants.argentumMainnet.CHECKPOINTS)
+        with mock.patch.object(constants.argentumMainnet, "_cached_default_servers", {"mainnet.example": {}}), \
+                mock.patch.object(constants.argentumMainnet, "_cached_fallback_lnnodes", ["mainnet"]):
+            for net in (constants.argentumTestnet, constants.argentumRegtest):
                 with self.subTest(net=net.NET_NAME):
                     self.assertEqual([], net.CHECKPOINTS)
                     self.assertEqual(0, net.max_checkpoint())
@@ -483,17 +491,17 @@ class TestArgentumCheckpoints(ArgentumTestCase):
         spec = importlib.util.spec_from_file_location("electrum.constants_copy", constants.__file__)
         fresh = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(fresh)
-        fresh.ArgentumTestnet._cached_checkpoints = [("11" * 32, 0)]
-        fresh.ArgentumTestnet._cached_default_servers = {"testnet.example": {}}
-        fresh.ArgentumTestnet._cached_fallback_lnnodes = ["testnet"]
-        net = fresh.ArgentumRegtest
+        fresh.argentumTestnet._cached_checkpoints = [("11" * 32, 0)]
+        fresh.argentumTestnet._cached_default_servers = {"testnet.example": {}}
+        fresh.argentumTestnet._cached_fallback_lnnodes = ["testnet"]
+        net = fresh.argentumRegtest
         self.assertEqual(([], {}, []), (net.CHECKPOINTS, net.DEFAULT_SERVERS, list(net.FALLBACK_LN_NODES)))
 
     def test_headers_must_fit_the_list(self):
         # two groups below the checkpoints; a fork of argentum that a server made up cannot replace them
         raws = [GENESIS_HEADER] + make_chain(constants.net.GENESIS, 1, [V_SHA256D] * (2 * 2016 - 1))
         fake = raws[:2016] + make_chain(block_id(raws[2015]), 2016, [V_SHA256D] * 2016, salt=9)
-        net = type('Short', (constants.ArgentumMainnet,), {
+        net = type('Short', (constants.argentumMainnet,), {
             'KNOWN_BLOCK_HASHES': {}, '_cached_checkpoints': [(block_id(raws[2015]), 0), (block_id(raws[4031]), 0)]})
         net.set_as_network()
         chain = BlockchainManager.from_config(SimpleConfig({'electrum_path': self.electrum_path})).get_best_chain()
@@ -508,7 +516,7 @@ class TestArgentumCheckpoints(ArgentumTestCase):
         self.assertIsNone(chain.read_header(5))
 
 
-class TestArgentumHeaders(ArgentumTestCase):
+class TestHeaders(argentumTestCase):
 
     def test_auxpow_header_truncated(self):
         self.assertEqual(GENESIS_HEADER, _to_basic_header(GENESIS_HEADER, 0))
@@ -571,7 +579,7 @@ class TestArgentumHeaders(ArgentumTestCase):
         Blockchain.verify_header({**header, 'block_height': 50_001}, prev, target=0)
 
 
-class TestArgentumAccountDetection(ArgentumTestCase):
+class TestAccountDetection(argentumTestCase):
 
     async def test_bip39_accounts_are_searched_under_coin_type_45(self):
         # "abandon ... about", the account the node of a BIP44 wallet for argentum uses: m/44'/45'/0'
@@ -592,11 +600,11 @@ class TestArgentumAccountDetection(ArgentumTestCase):
         self.assertEqual(("m/44'/45'/0'", 'p2pkh'), (accounts[0]["derivation_path"].replace("h", "'"), accounts[0]["script_type"]))
 
 
-class EquihashNet(constants.ArgentumMainnet):
+class EquihashNet(constants.argentumMainnet):
     """Mainnet after the planned algorithm swap. The swap has no height yet, so this one is made up, and so are its
     headers: they carry no work, so the mining checks are off here (it would inherit mainnet's CHECK_POW True). These
     tests are about the 241-byte records, Equihash headers and the download; the mining checks are tested on real
-    headers (TestArgentumDifficultyInChain and the classes after it)."""
+    headers (TestDifficultyInChain and the classes after it)."""
     EQUIHASH_START_HEIGHT = 3
     KNOWN_BLOCK_HASHES = {}
     CHECK_POW = False
@@ -632,7 +640,7 @@ def make_chain(prev: str, first_height: int, versions, *, salt: int = 0):
     return raws
 
 
-class TestArgentumEquihashHeaders(ArgentumTestCase):
+class TestEquihashHeaders(argentumTestCase):
     NET = EquihashNet
     # heights 1-8: two old style, Equihash, merge-mined, two Equihash in a row, old style, Equihash at the tip
     VERSIONS = (V_SHA256D, V_AUXPOW, V_EQUIHASH, V_AUXPOW, V_EQUIHASH, V_EQUIHASH, V_SHA256D, V_EQUIHASH)
@@ -679,7 +687,7 @@ class TestArgentumEquihashHeaders(ArgentumTestCase):
         self.assertEqual(block_id(short), hash_header(deserialize_header(short, 2)))
         with self.assertRaises(InvalidHeader):
             deserialize_header(raw, 2)
-        for net in (constants.ArgentumMainnet, constants.ArgentumTestnet, constants.ArgentumRegtest):
+        for net in (constants.argentumMainnet, constants.argentumTestnet, constants.argentumRegtest):
             net.set_as_network()
             self.assertIsNone(net.EQUIHASH_START_HEIGHT)  # the swap is not scheduled
             deserialize_header(short, 8_000_000)
@@ -774,7 +782,7 @@ class LimitedSession(ToyServerSession):
         return res
 
 
-class TestArgentumHeaderDownload(ArgentumTestCase):
+class TestHeaderDownload(argentumTestCase):
     """The real client code against a server, over a local connection."""
     NET = EquihashNet
     PROOF = AUXPOW_HEADER[80:]
@@ -875,7 +883,7 @@ class TestArgentumHeaderDownload(ArgentumTestCase):
         self.assertEqual(1, session.send_request.call_count)
 
 
-class TestArgentumPowHashes(ArgentumTestCase):
+class TestPowHashes(argentumTestCase):
     # src/test/algo_hash_tests.cpp in argentum's source: one header, the hash of each algorithm
     HEADER = (struct.pack("<I", 0x20000000)
               + bytes.fromhex("00000000000000000001a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7")[::-1]
@@ -1015,7 +1023,7 @@ class TestArgentumPowHashes(ArgentumTestCase):
             self.assertTrue(argpow.pow_hash(argpow.SHA256D, self.HEADER))  # these need no library
 
 
-class TestArgentumPowHashThreads(ArgentumTestCase):
+class TestPowHashThreads(argentumTestCase):
     """Before hashing runs on several threads: the hashes of libargpow give the same results
     when called from several threads at once. ctypes releases the GIL during the call, so the C code runs in parallel;
     shared buffers or other global state in one of the hashes would give wrong results here."""
@@ -1024,7 +1032,7 @@ class TestArgentumPowHashThreads(ArgentumTestCase):
         import concurrent.futures
         import random
         by_algo = collections.defaultdict(list)
-        for raw in TestArgentumDigiShield.real_headers():
+        for raw in TestDigiShield.real_headers():
             algo = argpow.algo_of(int.from_bytes(raw[:4], "little"))
             if len(by_algo[algo]) < 50:
                 by_algo[algo].append(raw)
@@ -1043,7 +1051,7 @@ class TestArgentumPowHashThreads(ArgentumTestCase):
             self.assertEqual(want, got)
 
 
-class TestArgentumDigiShield(ArgentumTestCase):
+class TestDigiShield(argentumTestCase):
     # argentum's difficulty rule since block 2,977,000: src/pow.cpp DigiShield.
     # Real headers 7,447,104 to 7,451,119: the group below checkpoint 7,449,119 and 2,000 blocks after it (written and
     # checked against the checkpoint).
@@ -1074,7 +1082,7 @@ class TestArgentumDigiShield(ArgentumTestCase):
     def test_params_are_argentums(self):
         # src/kernel/chainparams.cpp: powLimit, nMaxAdjustUpV2, nMaxAdjustDown, nLocalDifficultyAdjustment,
         # fCapEasierStepsAtPowLimit (default false, testnet true), nPowTargetSpacingV2, nAveragingInterval, NUM_ALGOS2
-        m, t = constants.ArgentumMainnet.DIGISHIELD, constants.ArgentumTestnet.DIGISHIELD
+        m, t = constants.argentumMainnet.DIGISHIELD, constants.argentumTestnet.DIGISHIELD
         self.assertEqual(argpow.DigiShieldParams(pow_limit=(1 << 256) - 1 >> 20, max_adjust_up=12, max_adjust_down=22,
                                                  local_adjustment=12, cap_easier_steps_at_pow_limit=False,
                                                  start_height=2_977_000), m)
@@ -1087,10 +1095,10 @@ class TestArgentumDigiShield(ArgentumTestCase):
         self.assertEqual((2_977_000, False, 45), (m.start_height, m.allow_min_difficulty_blocks, m.target_spacing))
         self.assertEqual((0, True, 45), (t.start_height, t.allow_min_difficulty_blocks, t.target_spacing))
         self.assertEqual(("digishield", "digishield", "easy", "bitcoin"),
-                         (constants.ArgentumMainnet.DIFFICULTY_RULE, constants.ArgentumTestnet.DIFFICULTY_RULE,
-                          constants.ArgentumRegtest.DIFFICULTY_RULE, constants.BitcoinMainnet.DIFFICULTY_RULE))
+                         (constants.argentumMainnet.DIFFICULTY_RULE, constants.argentumTestnet.DIFFICULTY_RULE,
+                          constants.argentumRegtest.DIFFICULTY_RULE, constants.BitcoinMainnet.DIFFICULTY_RULE))
         # regtest sets fEasyPow: every block has powLimit, ~0 >> 1; not testnet's rule
-        self.assertEqual((1 << 256) - 1 >> 1, constants.ArgentumRegtest.DIGISHIELD.pow_limit)
+        self.assertEqual((1 << 256) - 1 >> 1, constants.argentumRegtest.DIGISHIELD.pow_limit)
 
     def test_real_blocks_after_the_checkpoint(self):
         # This test gathers the inputs itself (median times, last block of the algorithm) from real headers, so it
@@ -1106,7 +1114,7 @@ class TestArgentumDigiShield(ArgentumTestCase):
         for i in range(self.CHECKPOINT - self.FIRST + 1, len(H)):
             algo, p = argpow.algo_of(V[i]), i - 1
             got = argpow.digishield_bits(
-                constants.ArgentumMainnet.DIGISHIELD, last_height=self.FIRST + p,
+                constants.argentumMainnet.DIGISHIELD, last_height=self.FIRST + p,
                 mtp_last=argpow.median_time_past(T[p - 10:p + 1]), mtp_first=argpow.median_time_past(T[p - 70:p - 59]),
                 prev_algo=(self.FIRST + last[algo], B[last[algo]]))
             self.assertEqual(B[i], got, f"block {self.FIRST + i}")
@@ -1126,7 +1134,7 @@ class TestArgentumDigiShield(ArgentumTestCase):
 
     def test_no_block_60_below(self):
         # pindexFirst == nullptr (fewer than 60 blocks below the last): powLimit
-        params = constants.ArgentumTestnet.DIGISHIELD
+        params = constants.argentumTestnet.DIGISHIELD
         self.assertEqual(argpow.get_compact(params.pow_limit),
                          argpow.digishield_bits(params, last_height=59, mtp_last=100, mtp_first=None,
                                                 prev_algo=(50, 0x1d00ffff)))
@@ -1155,18 +1163,18 @@ class TestArgentumDigiShield(ArgentumTestCase):
             argpow.median_time_past([])
 
 
-class ArgentumChainCase(ArgentumTestCase):
-    """A mainnet chain with CHECK_POW on, the real headers from TestArgentumDigiShield.FIRST, their real merge-mining
+class argentumChainCase(argentumTestCase):
+    """A mainnet chain with CHECK_POW on, the real headers from TestDigiShield.FIRST, their real merge-mining
     proofs, and blockchain.check_auxpow_work wrapped by a spy that calls it. Holds no tests."""
-    FIRST, CHECKPOINT = TestArgentumDigiShield.FIRST, TestArgentumDigiShield.CHECKPOINT
+    FIRST, CHECKPOINT = TestDigiShield.FIRST, TestDigiShield.CHECKPOINT
     GROUP, AFTER = 3694, 3695  # chunk index of the group below the checkpoint, and of the blocks after it
     REAL_AUXPOW_CHECK = staticmethod(blockchain.check_auxpow_work)  # taken before setUp replaces it
 
     def setUp(self):
         super().setUp()
-        self.raws = TestArgentumDigiShield.real_headers()
+        self.raws = TestDigiShield.real_headers()
         self.auxpow_calls = []
-        self.proofs = {h: proof for h, (header, proof) in TestArgentumAuxPow.real_proofs().items()}
+        self.proofs = {h: proof for h, (header, proof) in TestAuxPow.real_proofs().items()}
         real_check = blockchain.check_auxpow_work
 
         def spy(header):
@@ -1198,10 +1206,10 @@ class ArgentumChainCase(ArgentumTestCase):
         self.assertEqual(self.CHECKPOINT, self.chain.height())
         self.assertTrue(self.chain.connect_chunk(self.GROUP, self.data(self.FIRST, self.CHECKPOINT)))
 
-class TestArgentumDifficultyInChain(ArgentumChainCase):
+class TestDifficultyInChain(argentumChainCase):
     """The difficulty rule through the wallet's own entries: connect_chunk, verify_chunk, can_connect, and
-    Blockchain.argentum_expected_bits reading the stored chain. Real mainnet headers (TestArgentumDigiShield.FIRST on).
-    Merge-mined headers come with their real proofs (TestArgentumAuxPow.real_proofs) and get the real check;
+    Blockchain.argentum_expected_bits reading the stored chain. Real mainnet headers (TestDigiShield.FIRST on).
+    Merge-mined headers come with their real proofs (TestAuxPow.real_proofs) and get the real check;
     blockchain.check_auxpow_work is wrapped by a spy that calls it and records which headers reached it."""
 
     def test_the_group_below_the_checkpoint_is_proven_by_the_checkpoints(self):
@@ -1298,7 +1306,7 @@ class TestArgentumDifficultyInChain(ArgentumChainCase):
             self.connect_after(self.data(self.CHECKPOINT + 1, self.CHECKPOINT + 10))
         self.assertEqual(self.CHECKPOINT, self.chain.height())
         # and at start: the headers file after the checkpoint is kept, not deleted, when the group is missing
-        with mock.patch.object(constants.ArgentumMainnet, "CHECK_POW", False):
+        with mock.patch.object(constants.argentumMainnet, "CHECK_POW", False):
             self.chain.save_header(header)
         self.assertEqual(self.CHECKPOINT + 1, BlockchainManager.from_config(
             SimpleConfig({'electrum_path': self.electrum_path})).get_best_chain().height())
@@ -1321,7 +1329,7 @@ class TestArgentumDifficultyInChain(ArgentumChainCase):
         # a fork whose first header cannot be judged without the group below the checkpoint is kept, not deleted
         real = deserialize_header(self.raws[self.CHECKPOINT + 1 - self.FIRST], self.CHECKPOINT + 1)
         other = {**real, 'timestamp': real['timestamp'] + 1}
-        with mock.patch.object(constants.ArgentumMainnet, "CHECK_POW", False):
+        with mock.patch.object(constants.argentumMainnet, "CHECK_POW", False):
             self.chain.save_header(other)
             fork = self.chain.fork(real)
         manager = BlockchainManager.from_config(SimpleConfig({'electrum_path': self.electrum_path}))
@@ -1352,14 +1360,14 @@ class TestArgentumDifficultyInChain(ArgentumChainCase):
             with self.subTest(index=index):
                 with self.assertRaises(NotImplementedError):
                     self.chain.get_target(index)
-        with mock.patch.object(constants.ArgentumMainnet, "CHECK_POW", False):
+        with mock.patch.object(constants.argentumMainnet, "CHECK_POW", False):
             self.assertEqual(0, self.chain.get_target(self.AFTER))  # check off: the stand-in stays
 
     def test_checkpoint_export_writes_target_zero(self):
         # the export (network.py, export_checkpoints) reaches get_target for every group above the last checkpoint.
         # Made-up groups under a short checkpoint list: the real headers end 16 blocks short of a full group.
         raws = [GENESIS_HEADER] + make_chain(constants.net.GENESIS, 1, [V_SHA256D] * (3 * 2016 - 1))
-        net = type('Short', (constants.ArgentumMainnet,), {
+        net = type('Short', (constants.argentumMainnet,), {
             'KNOWN_BLOCK_HASHES': {}, '_cached_checkpoints': [(block_id(raws[2015]), 0)], 'CHECK_POW': True})
         net.set_as_network()
         path = os.path.join(self.electrum_path, "short")
@@ -1374,13 +1382,13 @@ class TestArgentumDifficultyInChain(ArgentumChainCase):
         self.assertEqual([(block_id(raws[i * 2016 + 2015]), 0) for i in range(2)], chain.get_checkpoints())
 
     def test_chain_work_is_argentums_not_bitcoins(self):
-        # with the check on, argentum's own chain work (TestArgentumChainWork); Bitcoin's formula never
+        # with the check on, argentum's own chain work (TestChainWork); Bitcoin's formula never
         # stands in for it (get_target refuses on argentum, test_no_target_per_group)
         self.store_group()
         self.assertEqual(0, self.chain.get_chainwork())  # counted from the block after the checkpoint
         self.assertTrue(self.connect_after(self.data(self.CHECKPOINT + 1, self.CHECKPOINT + 60)))
-        self.assertEqual(TestArgentumChainWork.SUM_TO_60, self.chain.get_chainwork())
-        with mock.patch.object(constants.ArgentumMainnet, "CHECK_POW", False):
+        self.assertEqual(TestChainWork.SUM_TO_60, self.chain.get_chainwork())
+        with mock.patch.object(constants.argentumMainnet, "CHECK_POW", False):
             self.assertEqual(self.CHECKPOINT + 60, self.chain.get_chainwork())  # check off (testnet): the length
 
     # A chunk is never judged against another branch in the file: verify_chunk compares each header with one stored at
@@ -1388,7 +1396,7 @@ class TestArgentumDifficultyInChain(ArgentumChainCase):
     # MissingPowContext and fail test_real_blocks_after_the_checkpoint.
 
 
-class TestArgentumPaymentProof(ArgentumChainCase):
+class TestPaymentProof(argentumChainCase):
     """A server's proof that a payment is in a block, through verifier.SPV._request_and_verify_single_proof, on the real
     chain after the checkpoint (stored by connect_chunk with every check on). The proof is real: the transaction at
     position 2 of block 7,449,147 and its merkle branch, from an argentum ElectrumX server (public chain data), checked
@@ -1457,8 +1465,8 @@ class TestArgentumPaymentProof(ArgentumChainCase):
                     await self.check(**change)
 
 
-class TestArgentumChainWork(ArgentumChainCase):
-    """Argentum's chain work (src/chain.cpp GetGeometricMeanPrevWork2, from nBIP146Height), added up from the
+class TestChainWork(argentumChainCase):
+    """argentum's chain work (src/chain.cpp GetGeometricMeanPrevWork2, from nBIP146Height), added up from the
     block after the last checkpoint. Expected values: MEASURED by argentum's own code, cut out of chain.cpp and
     arith_uint256.cpp unchanged and compiled, run once on these inputs; here they are constants. The wallet's chain work
     was also compared with that code on every real block from nBIP146Height to the tip of a synced headers file."""
@@ -1548,12 +1556,12 @@ class TestArgentumChainWork(ArgentumChainCase):
         self.assertEqual(0, self.chain.get_chainwork(self.CHECKPOINT))  # reads nothing
 
     def test_no_rule_below_digishield(self):
-        p = dataclasses.replace(constants.ArgentumMainnet.DIGISHIELD, start_height=self.CHECKPOINT + 2)
+        p = dataclasses.replace(constants.argentumMainnet.DIGISHIELD, start_height=self.CHECKPOINT + 2)
         self.store_group()
         self.assertTrue(self.connect_after(self.data(self.CHECKPOINT + 1, self.CHECKPOINT + 2)))
-        with mock.patch.object(constants.ArgentumMainnet, "DIGISHIELD", p):
+        with mock.patch.object(constants.argentumMainnet, "DIGISHIELD", p):
             self.assertEqual(0, self.chain.get_chainwork(self.CHECKPOINT))  # no block counted: no rule needed
-            with self.assertRaisesRegex(blockchain.NoArgentumRule, "no chain work rule for block 7449120"):
+            with self.assertRaisesRegex(blockchain.argentumRuleMissing, "no chain work rule for block 7449120"):
                 self.chain.get_chainwork()
 
     def fork_at(self, height, algo):
@@ -1616,22 +1624,22 @@ class TestArgentumChainWork(ArgentumChainCase):
             self.assertEqual([fork, main], mgr.get_chains_that_contain_header(height - 1, main.get_hash(height - 1)))
 
 
-class TestArgentumCheckSwitch(ArgentumTestCase):
+class TestCheckSwitch(argentumTestCase):
     """The check switch itself, read from the classes. The other mining check tests run on mainnet's own value
     (none of them sets CHECK_POW to True), so they fail too when it is off."""
 
     def test_switch_per_network(self):
         # mainnet on; testnet off, set on the class itself, since it would inherit mainnet's
         # value; regtest inherits testnet's
-        self.assertIs(True, constants.ArgentumMainnet.CHECK_POW)
+        self.assertIs(True, constants.argentumMainnet.CHECK_POW)
         self.assertIs(True, constants.net.CHECK_POW)  # the network the tests run on
-        self.assertIs(False, constants.ArgentumTestnet.CHECK_POW)
-        self.assertIn("CHECK_POW", vars(constants.ArgentumTestnet))
-        self.assertIs(False, constants.ArgentumRegtest.CHECK_POW)
+        self.assertIs(False, constants.argentumTestnet.CHECK_POW)
+        self.assertIn("CHECK_POW", vars(constants.argentumTestnet))
+        self.assertIs(False, constants.argentumRegtest.CHECK_POW)
         self.assertEqual("bitcoin", constants.BitcoinMainnet.DIFFICULTY_RULE)  # Bitcoin keeps its own rule
 
 
-class TestArgentumChecksOn(ArgentumChainCase):
+class TestChecksOn(argentumChainCase):
     """The checks are on for argentum mainnet only, and argentum forms of upstream's five TestVerifyHeader
     tests (tests/test_blockchain.py) on a real native block after the checkpoint (7,449,124, yescrypt)."""
     BASE = 7_449_124
@@ -1668,7 +1676,7 @@ class TestArgentumChecksOn(ArgentumChainCase):
             self.verify({**self.header, 'nonce': 42})
 
 
-class TestArgentumHeaderRules(ArgentumChainCase):
+class TestHeaderRules(argentumChainCase):
     """Blockchain.argentum_check_rules, the rules of argentum's ContextualCheckBlockHeader that need no hash
     (src/validation.cpp). A refusal is asserted by the rule's own message: an altered real header also fails its work
     check, so a bare refusal would not show which rule refused it. Base: the real native yescrypt block 7,449,124, which
@@ -1693,13 +1701,13 @@ class TestArgentumHeaderRules(ArgentumChainCase):
         return {**self.base, 'version': version}
 
     def strict(self, attr, height):
-        return mock.patch.object(constants.ArgentumMainnet, attr, height)
+        return mock.patch.object(constants.argentumMainnet, attr, height)
 
     def test_values_per_network(self):
         # argentum src/kernel/chainparams.cpp: nStrictAlgoFieldHeight 225/505/808, nStrictChainIdHeight 226/506/809,
         # nBlockSequentialAlgo* 227-230/507-510 (regtest 810-813, skipped there by MineBlocksOnDemand), nAuxpowChainId
         # 234/514/817
-        main, test, reg = constants.ArgentumMainnet, constants.ArgentumTestnet, constants.ArgentumRegtest
+        main, test, reg = constants.argentumMainnet, constants.argentumTestnet, constants.argentumRegtest
         self.assertEqual((7_650_000, 0, 0x7FFFFFFF), (main.STRICT_ALGO_FIELD_HEIGHT, test.STRICT_ALGO_FIELD_HEIGHT,
                                                       reg.STRICT_ALGO_FIELD_HEIGHT))
         self.assertEqual((7_650_000, 0, 0x7FFFFFFF), (main.AUXPOW_STRICT_CHAIN_ID_HEIGHT,
@@ -1735,7 +1743,7 @@ class TestArgentumHeaderRules(ArgentumChainCase):
             with self.assertRaisesRegex(InvalidHeader, "does not carry our chain ID: -0x"):
                 self.check(self.with_version(self.base['version'] | 0x80000000))  # GetChainId is signed
             self.check(self.with_version(1))  # legacy: no chain ID asked of it
-            with mock.patch.object(constants.ArgentumMainnet, "AUXPOW_CHAIN_ID", 0x005A), \
+            with mock.patch.object(constants.argentumMainnet, "AUXPOW_CHAIN_ID", 0x005A), \
                     self.assertRaisesRegex(InvalidHeader, "does not carry our chain ID: 0x24a3"):
                 self.check(self.base)  # the field comes from the network (regtest 0x205A)
         with self.strict("AUXPOW_STRICT_CHAIN_ID_HEIGHT", self.BASE + 1):
@@ -1766,7 +1774,7 @@ class TestArgentumHeaderRules(ArgentumChainCase):
         self.assertEqual(expected, set(refused))
         self.assertEqual({"block does not carry our chain ID: 0x23df"}, set(refused.values()))
         self.assertEqual(1455, len(refused))  # counted from the sample (0x23DF), not from the code under test
-        self.assertEqual({}, self.real_chain_ids_refused_from(constants.ArgentumMainnet.STRICT_ALGO_FIELD_HEIGHT))
+        self.assertEqual({}, self.real_chain_ids_refused_from(constants.argentumMainnet.STRICT_ALGO_FIELD_HEIGHT))
 
     def run_of(self, algo, count, *, chunk_start=None, top=None, extra=()):
         """A header of `algo` after `count` made-up headers of `algo` (valid in every other rule), on the stored chain.
@@ -1799,19 +1807,19 @@ class TestArgentumHeaderRules(ArgentumChainCase):
         # MaxCount1 from RuleStart1, MaxCount2 from RuleStart2; none at or below RuleStart1
         header, headers = self.run_of(algo, 3)
         h = header['block_height']
-        with mock.patch.object(constants.ArgentumMainnet, "SEQUENTIAL_ALGO", (0, h, 3, 6)), \
+        with mock.patch.object(constants.argentumMainnet, "SEQUENTIAL_ALGO", (0, h, 3, 6)), \
                 self.assertRaisesRegex(InvalidHeader, "more than 3 blocks in a row"):
             self.check(header, chunk_start=self.BASE, chunk_headers=headers)
-        with mock.patch.object(constants.ArgentumMainnet, "SEQUENTIAL_ALGO", (0, h - 1, 3, 6)):
+        with mock.patch.object(constants.argentumMainnet, "SEQUENTIAL_ALGO", (0, h - 1, 3, 6)):
             self.check(header, chunk_start=self.BASE, chunk_headers=headers)
         header, headers = self.run_of(algo, 6)
         h = header['block_height']
-        with mock.patch.object(constants.ArgentumMainnet, "SEQUENTIAL_ALGO", (h, h, 3, 6)):
+        with mock.patch.object(constants.argentumMainnet, "SEQUENTIAL_ALGO", (h, h, 3, 6)):
             self.check(header, chunk_start=self.BASE, chunk_headers=headers)
-        with mock.patch.object(constants.ArgentumMainnet, "SEQUENTIAL_ALGO", (h - 1, h, 3, 6)), \
+        with mock.patch.object(constants.argentumMainnet, "SEQUENTIAL_ALGO", (h - 1, h, 3, 6)), \
                 self.assertRaisesRegex(InvalidHeader, "more than 3 blocks in a row"):
             self.check(header, chunk_start=self.BASE, chunk_headers=headers)
-        with mock.patch.object(constants.ArgentumMainnet, "SEQUENTIAL_ALGO", None):
+        with mock.patch.object(constants.argentumMainnet, "SEQUENTIAL_ALGO", None):
             self.check(header, chunk_start=self.BASE, chunk_headers=headers)  # regtest: no limit
 
     def test_blocks_in_a_row_reach_into_the_stored_chain(self):
@@ -1833,9 +1841,9 @@ class TestArgentumHeaderRules(ArgentumChainCase):
         chunk = [{'version': 0x24A30004, 'timestamp': genesis_time + 45 * i, 'block_height': i, 'bits': 0,
                   'prev_block_hash': "00" * 32, 'merkle_root': "00" * 32, 'nonce': 0} for i in range(12)]
         header = {**chunk[-1], 'timestamp': genesis_time + 45 * 12, 'block_height': 12}
-        with mock.patch.object(constants, "net", constants.ArgentumRegtest):
+        with mock.patch.object(constants, "net", constants.argentumRegtest):
             self.chain.argentum_check_rules(header, chunk_start=0, chunk_headers=chunk)
-        with mock.patch.object(constants, "net", constants.ArgentumTestnet), \
+        with mock.patch.object(constants, "net", constants.argentumTestnet), \
                 self.assertRaisesRegex(InvalidHeader, "more than 6 blocks in a row"):
             self.chain.argentum_check_rules(header, chunk_start=0, chunk_headers=chunk)
 
@@ -1868,7 +1876,7 @@ class TestArgentumHeaderRules(ArgentumChainCase):
         self.assertTrue(self.connect_after(data))  # control: the same chunk, the rule not in force
 
 class RealWindow:
-    """The toy server's block list for real mainnet heights: only TestArgentumDigiShield's window is held."""
+    """The toy server's block list for real mainnet heights: only TestDigiShield's window is held."""
 
     def __init__(self, blocks: dict, tip: int):
         self.blocks, self.tip = blocks, tip
@@ -1887,11 +1895,11 @@ class WindowSession(ToyServerSession):
         return await super()._handle_block_headers(start_height, count)
 
 
-class TestArgentumDifficultyFromServer(ArgentumTestCase):
+class TestDifficultyFromServer(argentumTestCase):
     """A fresh mainnet wallet syncs above the checkpoint from a server: the real client code over a local connection.
     It must fetch the group below the checkpoint first. Merge-mined headers above the checkpoint carry their real
     proofs and get the real check (check_auxpow_work is wrapped by a spy that calls it)."""
-    FIRST, CHECKPOINT = TestArgentumDigiShield.FIRST, TestArgentumDigiShield.CHECKPOINT
+    FIRST, CHECKPOINT = TestDigiShield.FIRST, TestDigiShield.CHECKPOINT
 
     def setUp(self):
         super().setUp()
@@ -1909,9 +1917,9 @@ class TestArgentumDifficultyFromServer(ArgentumTestCase):
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        self.raws = TestArgentumDigiShield.real_headers()[:2016 + 300]  # the group and 300 blocks after it
+        self.raws = TestDigiShield.real_headers()[:2016 + 300]  # the group and 300 blocks after it
         self.tip = self.FIRST + len(self.raws) - 1
-        proofs = {h: proof for h, (header, proof) in TestArgentumAuxPow.real_proofs().items()}
+        proofs = {h: proof for h, (header, proof) in TestAuxPow.real_proofs().items()}
         # above the checkpoint: the real proofs. Below it no work is checked (the checkpoints prove the group), and the
         # sample has no proofs there: those merge-mined headers carry another block's proof, which nothing reads.
         stand_in = AUXPOW_HEADER[80:]
@@ -2008,7 +2016,7 @@ class TestArgentumDifficultyFromServer(ArgentumTestCase):
 
     async def test_run_without_checkpoints_is_refused(self):
         # not supported: refused before any header is judged, with a clear message
-        with mock.patch.object(constants.ArgentumMainnet, "_cached_checkpoints", []), \
+        with mock.patch.object(constants.argentumMainnet, "_cached_checkpoints", []), \
                 self.assertLogs(level="INFO") as logs:
             interface = await self.connect()
         self.assertTrue(interface.got_disconnected.is_set())
@@ -2062,14 +2070,14 @@ class TestArgentumDifficultyFromServer(ArgentumTestCase):
         self.assertIsNone(chain.read_header(self.FIRST))  # the wrong group was not stored
 
 
-class TestArgentumDifficultyOtherNetworks(ArgentumTestCase):
+class TestDifficultyOtherNetworks(argentumTestCase):
     """Testnet's two min-difficulty rules, regtest's easy rule, and mainnet below DigiShield, through
     Blockchain.argentum_expected_bits over a stored chain of made-up headers (no real testnet headers exist here).
     The expected answers here are DERIVED from reading src/pow.cpp (GetNextWorkRequired, GetLastBlockIndexForAlgo).
     The two testnet rules were also MEASURED, outside this suite, on argentum's real testnet (blocks 1 to 123, read from
     a node): the wallet's code gives the real bits of all 123; without the walk's skip 2 blocks differ,
     without both rules 12."""
-    NET = constants.ArgentumTestnet
+    NET = constants.argentumTestnet
 
     def chain_of(self, rows):
         """rows: (version, time, bits) for heights 0, 1, ...; saved without checks."""
@@ -2119,7 +2127,7 @@ class TestArgentumDifficultyOtherNetworks(ArgentumTestCase):
                                           prev_algo=(prev_height, rows[prev_height][2]))
         self.assertNotEqual(expected(97), expected(91))  # control: the choice changes the answer
         self.assertEqual(expected(91), chain.argentum_expected_bits(new))
-        with mock.patch.object(constants.ArgentumTestnet, "DIGISHIELD",
+        with mock.patch.object(constants.argentumTestnet, "DIGISHIELD",
                                dataclasses.replace(constants.net.DIGISHIELD, allow_min_difficulty_blocks=False)):
             self.assertEqual(expected(97), chain.argentum_expected_bits(new))  # mainnet does not skip
 
@@ -2145,26 +2153,26 @@ class TestArgentumDifficultyOtherNetworks(ArgentumTestCase):
         self.assertEqual(limit, chain2.argentum_expected_bits(self.next_header(chain2, self.V[5], rows[-1][1] + 45)))
 
     def test_regtest_is_easy(self):
-        constants.ArgentumRegtest.set_as_network()
+        constants.argentumRegtest.set_as_network()
         rows = self.rows(100)
         chain = self.chain_of(rows)
         # 45 s after the last block: not a min-difficulty block, so fEasyPow is the only reason for powLimit here
         new = self.next_header(chain, self.V[1], rows[-1][1] + 45)
         self.assertEqual(0x207fffff, chain.argentum_expected_bits(new))
-        with mock.patch.object(constants.ArgentumRegtest, "DIFFICULTY_RULE", "digishield"):  # control
+        with mock.patch.object(constants.argentumRegtest, "DIFFICULTY_RULE", "digishield"):  # control
             self.assertNotEqual(0x207fffff, chain.argentum_expected_bits(new))
 
     def test_mainnet_below_digishield_has_no_rule(self):
-        net = type('NoCheckpoints', (constants.ArgentumMainnet,),
+        net = type('NoCheckpoints', (constants.argentumMainnet,),
                    {'_cached_checkpoints': [], 'KNOWN_BLOCK_HASHES': {}, 'CHECK_POW': True})
         net.set_as_network()
         chain = self.chain_of(self.rows(100))
         new = self.next_header(chain, self.V[1], self.rows(100)[-1][1] + 45)
         # a run without checkpoints is not supported: "cannot tell", never "invalid", because
         # the restart deletes a headers file whose first header after the checkpoint is invalid
-        with self.assertRaisesRegex(blockchain.NoArgentumRule, "no difficulty rule .* not supported"):
+        with self.assertRaisesRegex(blockchain.argentumRuleMissing, "no difficulty rule .* not supported"):
             chain.argentum_expected_bits(new)
-        with self.assertRaises(blockchain.NoArgentumRule):
+        with self.assertRaises(blockchain.argentumRuleMissing):
             chain.can_connect(new)
         # the restart: with this made-up chain's genesis as the network's, block 1 links, and only the rule is missing
         net.GENESIS = hash_header(chain.read_header(0))
@@ -2248,18 +2256,18 @@ def made_up_header(version: int = V_AUX_SHA256D, bits: int = 0x207fffff) -> byte
     return struct.pack("<I", version) + bytes([0x11]) * 64 + struct.pack("<III", 1_800_000_000, bits, 0)
 
 
-class TestArgentumAuxPow(ArgentumTestCase):
+class TestAuxPow(argentumTestCase):
     """argentum's merge-mining proof: src/auxpow.cpp CAuxPow::check, src/validation.cpp CheckAuxPowProofOfWork and
     CheckStrictChainIdProof. Real proofs: tests/argentum_auxpow_7449120.bin (636, from an argentum ElectrumX server, headers
     equal to the headers file). Made-up proofs (make_auxpow) break one rule each: those refusals are DERIVED from the source."""
-    FIRST = TestArgentumDigiShield.FIRST
+    FIRST = TestDigiShield.FIRST
 
     @classmethod
     def real_proofs(cls):
         path = os.path.join(os.path.dirname(__file__), "argentum_auxpow_7449120.bin")
         with open(path, "rb") as f:
             data = f.read()
-        headers = TestArgentumDigiShield.real_headers()
+        headers = TestDigiShield.real_headers()
         out, i = {}, 0
         while i < len(data):
             height, n = struct.unpack("<IH", data[i:i + 6])
@@ -2386,9 +2394,9 @@ class TestArgentumAuxPow(ArgentumTestCase):
         with self.assertRaisesRegex(auxpow.AuxPowError, "carries our chain ID"):
             self.check(header, proof, height=7_650_000)
         self.check(header, make_auxpow(header, parent_version=0x24A40000), height=7_650_000)
-        self.assertEqual((7_650_000, 0, 0x7FFFFFFF), (constants.ArgentumMainnet.AUXPOW_STRICT_CHAIN_ID_HEIGHT,
-                                                      constants.ArgentumTestnet.AUXPOW_STRICT_CHAIN_ID_HEIGHT,
-                                                      constants.ArgentumRegtest.AUXPOW_STRICT_CHAIN_ID_HEIGHT))
+        self.assertEqual((7_650_000, 0, 0x7FFFFFFF), (constants.argentumMainnet.AUXPOW_STRICT_CHAIN_ID_HEIGHT,
+                                                      constants.argentumTestnet.AUXPOW_STRICT_CHAIN_ID_HEIGHT,
+                                                      constants.argentumRegtest.AUXPOW_STRICT_CHAIN_ID_HEIGHT))
 
     def test_chain_id(self):
         # GetChainId: nVersion / 65536 on a signed 32-bit number, divided toward zero (C++)
@@ -2430,7 +2438,7 @@ class TestArgentumAuxPow(ArgentumTestCase):
             auxpow.parse(coinbase[:4] + b"\x00\x02" + coinbase[4:] + bytes(200))
 
 
-class TestArgentumGuiHelpers(ArgentumTestCase):
+class TestGuiHelpers(argentumTestCase):
 
     def test_update_check_does_not_offer_bitcoin_electrum(self):
         self.assertIsNone(constants.net.UPDATE_CHECK_URL)
@@ -2449,7 +2457,7 @@ class TestArgentumGuiHelpers(ArgentumTestCase):
         self.assertEqual(util.base_units_list, json.loads(units.replace("'", '"')))
 
 
-class TestArgentumWarnings(ArgentumTestCase):
+class TestWarnings(argentumTestCase):
     """Problems that stop the wallet from following argentum's chain are shown to the user: libargpow missing or
     hashing wrongly."""
 
@@ -2480,8 +2488,8 @@ class TestArgentumWarnings(ArgentumTestCase):
             self.assertTrue(argpow.pow_hash(argpow.SHA256D, argpow.KNOWN_ANSWER_HEADER))
 
     def test_library_warning(self):
-        from electrum.argentum_warnings import ArgentumWarnings, LIBRARY
-        warnings = ArgentumWarnings()
+        from electrum.argentum_warnings import argentumWarnings, LIBRARY
+        warnings = argentumWarnings()
         with mock.patch.object(util, "trigger_callback") as events:
             warnings.check_library()
             self.assertEqual({}, warnings.get())  # the real library
@@ -2501,11 +2509,11 @@ class TestArgentumWarnings(ArgentumTestCase):
             self.assertEqual([mock.call('argentum_warning')], events.call_args_list)
 
     def test_no_library_warning_where_work_is_not_checked(self):
-        from electrum.argentum_warnings import ArgentumWarnings
-        for net in (constants.ArgentumTestnet, constants.BitcoinMainnet):  # testnet: work not checked; Bitcoin: hashlib
+        from electrum.argentum_warnings import argentumWarnings
+        for net in (constants.argentumTestnet, constants.BitcoinMainnet):  # testnet: work not checked; Bitcoin: hashlib
             with self.subTest(net=net.NET_NAME):
                 net.set_as_network()
-                warnings = ArgentumWarnings()
+                warnings = argentumWarnings()
                 with self.hidden_library():
                     warnings.check_library()
                 self.assertEqual({}, warnings.get())
@@ -2526,10 +2534,10 @@ class TestArgentumWarnings(ArgentumTestCase):
         self.assertEqual([], (await Commands(config=config, network=network).getinfo())['argentum_warnings'])
 
     async def test_qml_network_shows_the_warning(self):  # async: the event needs the running loop
-        from electrum.argentum_warnings import ArgentumWarnings
+        from electrum.argentum_warnings import argentumWarnings
         from electrum.gui.qml.qeconfig import QEConfig
         from electrum.gui.qml.qenetwork import QENetwork
-        warnings = ArgentumWarnings()
+        warnings = argentumWarnings()
         stub = SimpleNamespace(get_local_height=lambda: 0, get_server_height=lambda: 0, argentum_warnings=warnings)
         with mock.patch.object(QEConfig, "instance", None):  # its own: QEConfig allows one, and other tests make one
             QEConfig(SimpleConfig({'electrum_path': self.electrum_path}))
@@ -2557,7 +2565,7 @@ class TestArgentumWarnings(ArgentumTestCase):
         self.assertEqual(2, len(changes))
 
 
-class TestArgentumOutsideServices(ArgentumTestCase):
+class TestOutsideServices(argentumTestCase):
     """Nothing may reach a service for Bitcoin: it would get argentum data, or give a Bitcoin address."""
 
     async def test_openalias_gives_no_bitcoin_address(self):
@@ -2589,8 +2597,8 @@ class TestArgentumOutsideServices(ArgentumTestCase):
         except ImportError:
             self.skipTest("needs PyQt6")
         app = QApplication.instance() or QApplication([])
-        for net, offered in ((constants.ArgentumMainnet, False), (constants.ArgentumTestnet, False),
-                             (constants.ArgentumRegtest, False), (constants.BitcoinMainnet, True)):
+        for net, offered in ((constants.argentumMainnet, False), (constants.argentumTestnet, False),
+                             (constants.argentumRegtest, False), (constants.BitcoinMainnet, True)):
             net.set_as_network()
             for page in (pages.WCKeystoreType, pages.WCExtendKeystore, pages.WCCosignerKeystore):
                 with self.subTest(net=net.NET_NAME, page=page.__name__), \
@@ -2614,3 +2622,387 @@ class TestArgentumOutsideServices(ArgentumTestCase):
         finally:
             plugins.stop()
             plugins.stopped_event.wait()
+
+
+class TestLeftoversOfBitcoin(argentumTestCase):
+    """Two places that upstream wrote for Bitcoin only."""
+
+    async def test_no_hint_to_switch_on_exchange_rates(self):
+        # there are none for argentum, so switching the setting on changes nothing
+        from electrum.commands import Commands
+        from electrum.exchange_rate import FxThread
+        from electrum.util import UserFacingException
+        for net, setting, want in ((constants.argentumMainnet, False, "no exchange rates for argentum"),
+                                   (constants.argentumMainnet, True, "no exchange rates for argentum"),
+                                   (constants.BitcoinMainnet, False, "setconfig use_exchange_rate true")):  # Bitcoin: control
+            with self.subTest(net=net.NET_NAME, setting=setting):
+                net.set_as_network()
+                config = SimpleConfig({"electrum_path": self.electrum_path})
+                config.FX_USE_EXCHANGE_RATE = setting
+                daemon = mock.Mock()
+                daemon.fx.config = config
+                daemon.fx.is_enabled = lambda: FxThread.is_enabled(daemon.fx)
+                with self.assertRaises(UserFacingException) as e:
+                    await Commands(config=config, daemon=daemon, network=mock.Mock()).convert_currency(from_ccy="EUR")
+                self.assertIn(want, str(e.exception))
+
+    def test_settings_and_menus_of_the_desktop_offer_no_exchange_rates(self):
+        # the real dialog, in a process of its own: a QApplication would stay for the tests after this one
+        code = """if 1:
+            import sys
+            from types import SimpleNamespace
+            from unittest import mock
+            try:
+                from PyQt6.QtWidgets import QApplication, QHBoxLayout, QTabWidget
+                from electrum.gui.qt.address_list import AddressList
+                from electrum.gui.qt.history_list import HistoryList
+                from electrum.gui.qt.my_treeview import create_toolbar_with_menu
+                from electrum.gui.qt.settings_dialog import SettingsDialog
+            except ImportError as e:
+                sys.exit(f"no desktop gui: {e!r}")
+            from electrum import constants
+            from electrum.simple_config import SimpleConfig
+            app = QApplication([])
+            for net in (constants.argentumMainnet, constants.BitcoinMainnet):
+                net.set_as_network()
+                config = SimpleConfig({"electrum_path": sys.argv[1]})
+                window = SimpleNamespace(network=None, app=mock.MagicMock(), fx=None, wallet=mock.MagicMock())
+                tabs = SettingsDialog(window, config).findChild(QTabWidget)
+                print([tabs.tabText(i) for i in range(tabs.count())])
+                for tab in (AddressList, HistoryList):  # the menu that the real tab builds
+                    toolbar, menu = create_toolbar_with_menu(config, "")
+                    view = mock.MagicMock()
+                    view.create_toolbar_with_menu.return_value = toolbar, menu
+                    view.create_toolbar_buttons.return_value = QHBoxLayout()
+                    view.main_window.fx.can_have_history.return_value = view.main_window.fx.has_history.return_value = False
+                    view.update_toolbar_menu = lambda: HistoryList.update_toolbar_menu(view)
+                    tab.create_toolbar(view, config)
+                    print([a.text() for a in menu.actions() if a.isVisible()])
+        """
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        r = subprocess.run([sys.executable, "-B", "-c", code, self.electrum_path], cwd=root, capture_output=True, text=True, timeout=60,
+                           env=dict(os.environ, QT_QPA_PLATFORM="offscreen"))
+        if "no desktop gui" in r.stderr:
+            self.skipTest(r.stderr)
+        self.assertEqual(0, r.returncode, r.stderr)
+        shown = [ast.literal_eval(line) for line in r.stdout.splitlines()]
+        argentum, bitcoin = shown[:3], shown[3:]
+        self.assertEqual([["Appearance", "Units", "Lightning", "Misc"],
+                          ["Show Filter"],
+                          ["Filter by Date", "&Plot", "&Export"]], argentum)
+        self.assertEqual([["Appearance", "Units", "Fiat", "Lightning", "Misc"],
+                          ["Show Filter", "Show Fiat balances"],
+                          ["Filter by Date", "Show Fiat Values", "Show Capital Gains", "&Summary", "&Plot", "&Export"]], bitcoin)  # control
+
+    def test_settings_of_the_phone_offer_no_exchange_rates(self):
+        try:
+            from electrum.gui.qml.qefx import QEFX
+        except ImportError as e:
+            self.skipTest(f"needs the phone gui: {e!r}")
+        for net, want in ((constants.argentumMainnet, False), (constants.BitcoinMainnet, True)):  # Bitcoin: control
+            with self.subTest(net=net.NET_NAME):
+                net.set_as_network()
+                self.assertIs(want, QEFX.available.fget(None))
+        path = os.path.join(os.path.dirname(util.__file__), "gui", "qml", "components", "Preferences.qml")
+        with open(path, encoding="utf-8") as f:
+            page = f.read()
+        for item in ("id: fiatEnable", "id: currencies", "id: historicRates", "qsTr('Exchange rate provider')", "id: rateSources"):
+            with self.subTest(item=item):  # the item itself, or the row that holds it, is hidden
+                before = page[:page.index(item)]
+                start = max(before.rfind("\n" + " " * 20 + kind) for kind in ("RowLayout {", "ElComboBox {", "Label {"))
+                self.assertIn("visible: Daemon.fx.available", page[start:page.index("\n" + " " * 20 + "}", start)])
+
+    def test_payment_link_with_only_a_lightning_part(self):
+        from electrum.invoices import Request
+        for net, scheme in ((constants.argentumMainnet, "argentum"), (constants.BitcoinMainnet, "bitcoin")):  # Bitcoin: control
+            with self.subTest(net=net.NET_NAME):
+                net.set_as_network()
+                request = mock.Mock(message="coffee", time=0, exp=0)
+                request.get_address.return_value = None
+                request.get_amount_sat.return_value = 1000
+                self.assertEqual(f"{scheme}:?lightning=lnxyz", Request.get_bip21_URI(request, lightning_invoice="lnxyz"))
+
+
+class TestNames(argentumTestCase):
+    """The app is argentarium: its own name, its own identity on each system, and no text that speaks of Bitcoin."""
+
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(argpow.__file__)))
+
+    def read(self, *path) -> str:
+        with open(os.path.join(self.ROOT, *path), encoding="utf-8") as f:
+            return f.read()
+
+    def translated_texts(self):
+        """(file, text) of each _("...") and qsTr("...") in the app, without the plugins that argentum refuses."""
+        refused = [os.path.join("plugins", name) for name in constants.argentumMainnet.REFUSED_PLUGINS]
+        package = os.path.join(self.ROOT, "electrum")
+        for folder, _dirs, files in os.walk(package):
+            if any(os.path.relpath(folder, package).startswith(p) for p in ("_vendor", "locale", *refused)):
+                continue
+            for name in files:
+                path = os.path.join(folder, name)
+                if name.endswith(".py"):
+                    for node in ast.walk(ast.parse(self.read(path))):
+                        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "_" and node.args \
+                                and isinstance(node.args[0], ast.Constant):
+                            yield os.path.relpath(path, package), node.args[0].value
+                elif name.endswith(".qml"):
+                    for m in re.finditer(r"""qsTr\(\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')""", self.read(path)):
+                        yield os.path.relpath(path, package), m.group(1)[1:-1]
+
+    def test_no_text_speaks_of_bitcoin(self):
+        not_shown = {
+            os.path.join("gui", "qt", "main_window.py"): {"&Bitcoin Paper", "Fetching Bitcoin Paper..."},  # Bitcoin only
+            os.path.join("hw_wallet", "plugin.py"): {"Invalid Bitcoin Address"},  # hardware wallets are refused
+        }
+        texts = list(self.translated_texts())
+        self.assertGreater(len(texts), 1000)  # control: the scan finds the app's texts
+        self.assertIn("&Bitcoin Paper", [text for _file, text in texts])
+        found = [(file, text) for file, text in texts
+                 if re.search(r"\bbitcoins?\b|\bm?btc\b", text, re.I) and text not in not_shown.get(file, ())
+                 and not text.startswith("Electrum cannot pair with your {}.")]  # hardware wallets
+        self.assertEqual([], found)
+
+    def test_no_other_sentence_speaks_of_bitcoin(self):
+        """Every string with a space in it, marked for translation or not. Left out: docstrings, the messages of asserts,
+        and the plugins that argentum refuses."""
+        refused = [os.path.join("plugins", name) for name in constants.argentumMainnet.REFUSED_PLUGINS]
+        package = os.path.join(self.ROOT, "electrum")
+        found, seen = [], 0
+        for folder, _dirs, files in os.walk(package):
+            if any(os.path.relpath(folder, package).startswith(p) for p in ("_vendor", "locale", "scripts", *refused)):
+                continue
+            for path in (os.path.join(folder, name) for name in files if name.endswith(".py")):
+                nodes = list(ast.walk(ast.parse(self.read(path))))
+                skip = {id(n.value) for n in nodes if isinstance(n, ast.Expr)}
+                skip.update(id(part) for n in nodes if isinstance(n, ast.Assert) for part in ast.walk(n))
+                for n in nodes:
+                    if isinstance(n, ast.Constant) and isinstance(n.value, str) and " " in n.value and id(n) not in skip:
+                        seen += 1
+                        if re.search(r"\bbitcoins?\b|\bm?btc\b", n.value, re.I):
+                            found.append((os.path.relpath(path, package), n.value))
+        self.assertGreater(seen, 3000)  # control: the scan finds the strings
+        not_shown = ("&Bitcoin Paper", "Fetching Bitcoin Paper...", "Invalid Bitcoin Address", "Electrum cannot pair with your {}.")
+        self.assertEqual([], [(file, text) for file, text in found if not text.startswith(not_shown)])
+        self.assertIn("plt.ylabel('ARG')", self.read("electrum", "plot.py"))  # one word, so not a sentence
+
+    def test_window_title_and_wizards(self):
+        from electrum.gui.qt.main_window import ElectrumWindow
+        self.assertTrue(ElectrumWindow.get_app_name_and_version_str().startswith("argentarium "))
+        texts = set(text for _file, text in self.translated_texts())
+        for text in ("argentarium", "argentarium Terms of Use", "About argentarium", "Close argentarium?"):
+            self.assertIn(text, texts)
+        self.assertEqual({os.path.join("gui", "qt", "main_window.py"), os.path.join("gui", "qml", "components", "About.qml")},
+                         {file for file, text in self.translated_texts() if text == "Based on Electrum."})
+        self.assertEqual([], [text for text in texts if "Electrum-ARG" in text or "argentum wallet" in text])  # not the app's name
+
+    def test_about_tells_where_the_name_comes_from(self):
+        from electrum.gui import messages
+        from electrum.gui.qt import main_window
+        with mock.patch.object(main_window, "QMessageBox") as box, mock.patch.object(main_window, "QPixmap"):
+            main_window.ElectrumWindow.show_about(mock.Mock())
+        box.return_value.exec.assert_called_once_with()
+        desktop, phone = box.return_value.setText.call_args.args[0], self.read("electrum", "gui", "qml", "components", "About.qml")
+        for key in ("MSG_ARGENTARIUM_NAME", "MSG_ARGENTARIUM_LINE", "MSG_ARGENTARIUM_BOOK"):
+            with self.subTest(key=key):
+                self.assertIn(getattr(messages, key), desktop)
+                self.assertIn(f"Config.getTranslatedMessage('{key}')", phone)
+        picture = re.search(r"source: '.*/icons/(.*\.png)'", phone).group(1)
+        self.assertEqual("electrum_about.png", picture)  # the logo for dark backgrounds, like the desktop's
+        self.assertTrue(os.path.isfile(os.path.join(self.ROOT, "electrum", "gui", "icons", picture)))
+
+    def test_about_shows_the_logo_of_argentum(self):
+        # the eclipse is the wallet, the plain logo is the coin; the phone app is always dark
+        from electrum.gui.qt import main_window
+        shown = []
+        for dark in (False, True):
+            with mock.patch.object(main_window.ColorScheme, "dark_scheme", dark), mock.patch.object(main_window, "QMessageBox") as box, \
+                    mock.patch.object(main_window, "QPixmap") as pixmap:
+                main_window.ElectrumWindow.show_about(mock.Mock())
+            box.return_value.setIconPixmap.assert_called_once_with(pixmap.return_value)
+            shown.append(os.path.basename(pixmap.call_args.args[0]))
+            self.assertTrue(os.path.isfile(pixmap.call_args.args[0]))
+        self.assertEqual(["argentum.png", "argentum_dark.png"], shown)
+        self.assertIn("/icons/argentum_dark.png'", self.read("electrum", "gui", "qml", "components", "About.qml"))
+
+    def test_help_menu(self):
+        from electrum.gui.qt import main_window
+        for net, has_paper in ((constants.argentumMainnet, False), (constants.argentumTestnet, False),
+                               (constants.BitcoinMainnet, True)):  # Bitcoin: control
+            with self.subTest(net=net.NET_NAME):
+                net.set_as_network()
+                window = mock.MagicMock()
+                with mock.patch.object(main_window, "QMenuBar"), mock.patch.object(main_window, "QAction"), \
+                        mock.patch.object(main_window, "run_hook"), mock.patch.object(main_window, "webopen") as webopen:
+                    main_window.ElectrumWindow.init_menubar(window)
+                    actions = {c.args[0]: c.args[1] for c in window.help_menu.addAction.call_args_list if len(c.args) == 2}
+                    actions["&Official website"]()
+                self.assertEqual(has_paper, "&Bitcoin Paper" in actions)  # an argentum server does not have that tx
+                webopen.assert_called_once_with(constants.GIT_REPO_URL)
+
+    def test_logo_of_the_first_page(self):
+        # the red logo and name on a light background, the other look on a dark one, where red is hard to read
+        try:
+            from electrum.gui.qt.wizard import terms_of_use
+        except ImportError as e:
+            self.skipTest(f"needs the desktop gui: {e!r}")
+        shown = {}
+        for dark in (False, True):
+            with mock.patch.object(terms_of_use.ColorScheme, "dark_scheme", dark), \
+                    mock.patch.multiple(terms_of_use, QPixmap=mock.DEFAULT, QLabel=mock.DEFAULT, QHBoxLayout=mock.DEFAULT, WWLabel=mock.DEFAULT) as m, \
+                    mock.patch.object(terms_of_use.WizardComponent, "__init__"):
+                terms_of_use.WCTermsOfUseScreen.__init__(mock.Mock(), None, None)
+                shown[dark] = [c.args[0] for c in m["QPixmap"].call_args_list]
+        self.assertEqual(["electrum_darkblue_1.png", "electrum_text.png"], [os.path.basename(p) for p in shown[False]])
+        self.assertEqual(["electrum_darkblue_1_dark.png", "electrum_text_dark.png"], [os.path.basename(p) for p in shown[True]])
+        for path in shown[False] + shown[True]:
+            self.assertTrue(os.path.isfile(path), path)
+
+    def test_first_page_says_what_argentarium_is(self):
+        from electrum.gui import messages
+        self.assertIn("kept its silver", messages.MSG_ARGENTARIUM_NAME)
+        phone = self.read("electrum", "gui", "qml", "components", "wizard", "WCTermsOfUseRequest.qml")
+        line, terms = phone.find("Config.getTranslatedMessage('MSG_ARGENTARIUM_NAME')"), phone.find("wiz.termsOfUseText")
+        self.assertTrue(0 < line < terms)  # it is there, above the terms
+        try:
+            from electrum.gui.qt.wizard import terms_of_use
+        except ImportError as e:
+            self.skipTest(f"needs the desktop gui: {e!r}")
+        with mock.patch.multiple(terms_of_use, QPixmap=mock.DEFAULT, QLabel=mock.DEFAULT, QHBoxLayout=mock.DEFAULT, WWLabel=mock.DEFAULT) as m, \
+                mock.patch.object(terms_of_use.WizardComponent, "__init__"):
+            m["WWLabel"].side_effect = lambda *args: mock.Mock(first_text=args)
+            page = mock.Mock()
+            terms_of_use.WCTermsOfUseScreen.__init__(page, None, None)
+        added = [c.args[0] for c in page.layout().addWidget.call_args_list]
+        self.assertEqual([(messages.MSG_ARGENTARIUM_NAME,), ()], [w.first_text for w in added])  # the line, then the terms
+        added[1].setText.assert_called_once_with(messages.MSG_TERMS_OF_USE)
+
+    def test_links_to_the_repository(self):
+        self.assertEqual("https://github.com/argentum925/argentarium", constants.GIT_REPO_URL)
+        for path in (("README.md",), ("setup.py",), ("contrib", "build-wine", "electrum.nsi"), ("electrum", "constants.py"),
+                     ("electrum", "gui", "qml", "components", "About.qml"), ("io.github.argentum925.argentarium.metainfo.xml",),
+                     ("fastlane", "metadata", "android", "en-US", "full_description.txt")):
+            with self.subTest(path=path):
+                names = set(re.findall(r"(?:github|githubusercontent)\.com/argentum925/([\w-]+)", self.read(*path)))
+                self.assertEqual({"argentarium"}, names - {"argentum"})  # argentum: the node's repository
+
+    def test_android_package(self):
+        # its own id, or Android takes it for upstream's app; the id of a testnet build selects the network
+        domain = re.search(r"^package\.domain = (\S+)$", self.read("contrib", "android", "buildozer_qml.spec"), re.M).group(1)
+        self.assertNotEqual("org.electrum", domain)
+        for package, want in ((f"{domain}.argentarium", {}), (f"{domain}.argtestnet.argentarium", {"argtestnet": True}),
+                              ("org.electrum.testnet.electrum", {})):  # upstream's testnet app
+            with self.subTest(package=package), mock.patch.object(util, "get_android_package_name", lambda: package):
+                options = {}
+                SimpleConfig.set_chain_config_opt_based_on_android_packagename(options)
+                self.assertEqual(want, options)
+
+    def test_windows_installer(self):
+        # the installer removes what it finds under its own name: that must not be an upstream Electrum
+        nsi = self.read("contrib", "build-wine", "electrum.nsi")
+        self.assertIn('!define PRODUCT_NAME "argentarium"', nsi)
+        self.assertNotIn("Electrum Technologies GmbH", nsi)
+
+    def test_names_of_the_files_to_download(self):
+        # the build scripts and the scripts that publish a release must agree on them (macOS is not changed yet)
+        wine = self.read("contrib", "build-wine", "build-electrum-git.sh")
+        self.assertEqual(["argentarium"], re.findall(r"^NAME_ROOT=(.*)$", wine, re.M))
+        nsi = self.read("contrib", "build-wine", "electrum.nsi")
+        self.assertEqual({"argentarium"}, set(re.findall(r"\$INSTDIR\\(\w+)-\$\{PRODUCT_VERSION\}\.exe", nsi)))  # what the shortcuts start
+        self.assertIn('APPIMAGE="$DISTDIR/argentarium-$VERSION-x86_64.AppImage"', self.read("contrib", "build-linux", "appimage", "make_appimage.sh"))
+        spec = self.read("contrib", "android", "buildozer_qml.spec")  # its package.name also names the apk
+        self.assertEqual(["argentarium"], re.findall(r"^package\.name = (.*)$", spec, re.M))
+        self.assertEqual(["argentarium"], re.findall(r"^android\.add_jars = .*/libs_collections/(\w+)/jar/", spec, re.M))
+        for script in ("make_download", "add_cosigner", "release.sh"):
+            with self.subTest(script=script):
+                names = re.findall(r"""["'](\w+)-[^"'\s]*\.(?:AppImage|exe|apk|tar\.gz)["']""", self.read("contrib", script))
+                self.assertGreater(len(names), 6)
+                self.assertEqual({"argentarium"}, {name.lower() for name in names})
+
+    def test_linux_command_and_launcher(self):
+        # nothing that Electrum installs too, except the Python package
+        setup = self.read("setup.py")
+        self.assertIn("scripts=['electrum/argentarium']", setup)
+        self.assertIn("['argentarium.desktop']", setup)
+        self.assertEqual(2, setup.count("['electrum/gui/icons/argentarium.png']"))
+        self.assertTrue(os.path.samefile(os.path.join(self.ROOT, "run_electrum"), os.path.join(self.ROOT, "electrum", "argentarium")))
+        icons = os.path.join(self.ROOT, "electrum", "gui", "icons")
+        self.assertTrue(filecmp.cmp(os.path.join(icons, "electrum.png"), os.path.join(icons, "argentarium.png"), shallow=False))
+        desktop = self.read("argentarium.desktop")
+        self.assertEqual(["argentarium"], re.findall(r"^Icon=(.*)$", desktop, re.M))
+        self.assertEqual(["argentarium"], re.findall(r"^StartupWMClass=(.*)$", desktop, re.M))
+        for gui in ("qt", "qml"):
+            self.assertIn("setDesktopFileName('argentarium')", self.read("electrum", "gui", gui, "__init__.py"))
+        metainfo = self.read("io.github.argentum925.argentarium.metainfo.xml")
+        self.assertIn("<id>io.github.argentum925.argentarium</id>", metainfo)
+        self.assertIn('<launchable type="desktop-id">argentarium.desktop</launchable>', metainfo)
+        self.assertIn('"${APPDIR}/usr/bin/argentarium"', self.read("contrib", "build-linux", "appimage", "apprun.sh"))
+        for file in (os.path.join("electrum", "__init__.py"), "run_electrum"):  # how it knows that it runs from its source
+            self.assertIn('"argentarium.desktop")', self.read(file))
+
+    def test_hints_name_the_command(self):
+        from electrum import commands
+        self.assertIn("'argentarium help <command>'", commands.get_parser().format_help())
+        for file in ("run_electrum", os.path.join("electrum", "commands.py"), os.path.join("electrum", "gui", "stdio.py"),
+                     os.path.join("electrum", "gui", "text.py")):
+            with self.subTest(file=file):
+                source = self.read(file)
+                self.assertEqual([], re.findall(r"(?:['|] ?|\$ )electrum (?:-\w|[a-z]+)[^\n]*", source))
+                self.assertRegex(source, r"'(?:\$ )?argentarium (?:-\w|[a-z]+)")  # control
+
+    def test_command_help_speaks_of_argentum(self):
+        from electrum import commands
+        texts = [(name, text) for name, c in commands.known_commands.items() for text in (c.description, *c.arg_descriptions.values()) if text]
+        self.assertGreater(len(texts), 150)  # control: the help texts are found
+        self.assertIn("argentum address", [text for _name, text in texts])
+        self.assertEqual([], [(name, text) for name, text in texts if re.search(r"bitcoin|\bbtc\b", text, re.I)])
+
+    def test_network_name_on_the_phone(self):
+        try:
+            from electrum.gui.qml.qenetwork import QENetwork
+        except ImportError as e:
+            self.skipTest(f"needs the mobile gui: {e!r}")
+        for net, want in ((constants.argentumMainnet, "Mainnet"), (constants.argentumTestnet, "Testnet"),
+                          (constants.argentumRegtest, "Regtest"), (constants.BitcoinTestnet, "Testnet")):  # Bitcoin: control
+            with self.subTest(net=net.NET_NAME):
+                net.set_as_network()
+                self.assertEqual(want, QENetwork.networkName.fget(mock.Mock()))
+
+    def test_files_it_writes(self):
+        from electrum import logging as electrum_logging
+        source = self.read("electrum", "logging.py")
+        self.assertEqual(2, source.count('"argentarium_log_'))  # one to write, one to delete the old ones
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        for i in range(4):
+            with open(os.path.join(folder, f"argentarium_log_2026010{i + 1}T000000Z_1.log"), "w") as f:
+                f.write("x")
+        electrum_logging._delete_old_logs(pathlib.Path(folder), num_files_keep=1, max_total_size=10 ** 6)
+        self.assertLess(len(os.listdir(folder)), 4)
+        for file, name in (("history_list.py", "argentarium-history-"), ("main_window.py", "argentarium-private-keys-"), ("util.py", "argentarium_{}.json")):
+            self.assertIn(name, self.read("electrum", "gui", "qt", file))
+        self.assertEqual(2, self.read("run_electrum").count("'argentarium_data'"))
+
+    def test_plugin_key_is_not_the_one_of_electrum(self):
+        # a key that the user set for Electrum's plugins says nothing about argentarium's
+        from electrum.plugin import Plugins
+        self.assertEqual("argentarium", os.path.basename(os.path.dirname(Plugins.keyfile_posix)))
+        self.assertEqual(["argentarium", "PluginsKey"], Plugins.keyfile_windows.split("\\")[-2:])
+        self.assertNotRegex(self.read("electrum", "plugin.py"), r"SOFTWARE\\+Electrum")
+
+    def test_texts_that_name_electrum(self):
+        # only where Electrum itself is meant: its seeds, its servers, its old versions, and the credit
+        for file, text in self.translated_texts():
+            if file.endswith("plugin.py") and text.startswith("Electrum cannot pair with your {}."):  # hardware wallets are refused
+                continue
+            with self.subTest(file=file, text=text):
+                rest = re.sub(r"older version of Electrum|old versions? of Electrum|since Electrum 2\.7|Electrum seeds?|by Electrum, choose"
+                              r"|Electrum [Ss]ervers?|Based on Electrum\.|Electrum developers|Electrum Technologies GmbH", "", text)
+                self.assertNotIn("Electrum", rest)
+
+    def test_testnet_shortcuts(self):
+        flag = f"--{constants.argentumTestnet.cli_flag()}"
+        desktop = self.read("argentarium.desktop")
+        self.assertEqual(["%u", flag + " %u"], re.findall(r"^Exec=argentarium (.*)$", desktop, re.M))
+        nsi = self.read("contrib", "build-wine", "electrum.nsi")
+        self.assertEqual([flag], re.findall(r'Testnet\.lnk" "[^"]*" "([^"]*)"', nsi))

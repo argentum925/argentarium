@@ -145,8 +145,8 @@ class Plugins(DaemonThread):
 
     pkgpath = os.path.dirname(plugins.__file__)
     # TODO: use XDG Base Directory Specification instead of hardcoding /etc
-    keyfile_posix = '/etc/electrum/plugins_key'
-    keyfile_windows = r'HKEY_LOCAL_MACHINE\SOFTWARE\Electrum\PluginsKey'
+    keyfile_posix = '/etc/argentarium/plugins_key'
+    keyfile_windows = r'HKEY_LOCAL_MACHINE\SOFTWARE\argentarium\PluginsKey'
 
     @profiler
     def __init__(self, config: SimpleConfig, gui_name: str | None = None, cmd_only: bool = False):
@@ -491,7 +491,7 @@ class Plugins(DaemonThread):
 
         # check if the key was written correctly
         with ConnectRegistry(None, HKEY_LOCAL_MACHINE) as hkey:
-            with OpenKey(hkey, r'SOFTWARE\Electrum') as key:
+            with OpenKey(hkey, r'SOFTWARE\argentarium') as key:
                 assert key_hex == QueryValue(key, 'PluginsKey'), "incorrect registry key value"
         self.logger.debug(f'key saved successfully to {self.keyfile_windows}')
 
@@ -507,7 +507,7 @@ class Plugins(DaemonThread):
         try:
             # do a sanity check to see if the key has been deleted
             with ConnectRegistry(None, HKEY_LOCAL_MACHINE) as hkey:
-                with OpenKey(hkey, r'SOFTWARE\Electrum\PluginsKey'):
+                with OpenKey(hkey, r'SOFTWARE\argentarium\PluginsKey'):
                     raise Exception(f'Key {self.keyfile_windows} still exists, deletion failed')
         except FileNotFoundError:
             pass
@@ -528,7 +528,7 @@ class Plugins(DaemonThread):
             import winreg
             with winreg.ConnectRegistry(None, winreg.HKEY_LOCAL_MACHINE) as hkey:
                 try:
-                    with winreg.OpenKey(hkey, r"SOFTWARE\\Electrum") as key:
+                    with winreg.OpenKey(hkey, r"SOFTWARE\\argentarium") as key:
                         key_hex = winreg.QueryValue(key, "PluginsKey")
                 except Exception as e:
                     self.logger.info(f'winreg error: {e}')
@@ -858,7 +858,7 @@ class Plugins(DaemonThread):
         name = manifest.name
         assert self.is_external(name) and self.is_plugin_zip(name), name
         if not manifest.is_electrum_version_compatible():
-            raise Exception(f"plugin {name!r} is not compatible with Electrum {ELECTRUM_VERSION}")
+            raise Exception(f"plugin {name!r} is not compatible with argentarium {ELECTRUM_VERSION}")
         # If we stop before signing, the plugin is missing or unauthorized, but its config is kept.
         path = self.copy_external_plugin_file(manifest, replace=self.zip_plugin_path(name))
         self.external_plugin_metadata[name] = dataclasses.replace(manifest, path=path)

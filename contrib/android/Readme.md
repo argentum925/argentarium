@@ -80,8 +80,8 @@ Otherwise a download does not match its pinned hash. Find out why, instead of re
 ### How do I deploy on connected phone for quick testing?
 Assuming `adb` is installed:
 ```
-$ adb -d install -r dist/Electrum-*-arm64-v8a-debug.apk
-$ adb shell monkey -p org.electrum.electrum 1
+$ adb -d install -r dist/argentarium-*-arm64-v8a-debug.apk
+$ adb shell monkey -p io.github.argentum925.argentarium 1
 ```
 Note `adb install` can take a `--user {userId}` option to install the app for a specific profile.
 Without that, the default is to install to *all* profiles.
@@ -108,7 +108,7 @@ adb logcat | grep python
 ```
 Better `grep` but fragile because of `cut`:
 ```
-adb logcat | grep -F "`adb shell ps | grep org.electrum.electrum | cut -c14-19`"
+adb logcat | grep -F "`adb shell ps | grep io.github.argentum925.argentarium | cut -c14-19`"
 ```
 
 
@@ -151,18 +151,18 @@ of Android does not let you access the internal storage of an app without root.
 To pull a file:
 ```
 $ adb shell
-adb$ run-as org.electrum.electrum ls /data/data/org.electrum.electrum/files/data
+adb$ run-as io.github.argentum925.argentarium ls /data/data/io.github.argentum925.argentarium/files/data
 adb$ exit
-$ adb exec-out run-as org.electrum.electrum cat /data/data/org.electrum.electrum/files/data/wallets/my_wallet > my_wallet
+$ adb exec-out run-as io.github.argentum925.argentarium cat /data/data/io.github.argentum925.argentarium/files/data/wallets/my_wallet > my_wallet
 ```
 To push a file:
 ```
 $ adb push ~/wspace/tmp/my_wallet /data/local/tmp
 $ adb shell
 adb$ ls -la /data/local/tmp
-adb$ run-as org.electrum.testnet.electrum cp /data/local/tmp/my_wallet /data/data/org.electrum.testnet.electrum/files/data/testnet/wallets/
-adb$ run-as org.electrum.testnet.electrum chmod -R 700 /data/data/org.electrum.testnet.electrum/files/data/testnet/wallets
-adb$ run-as org.electrum.testnet.electrum chmod -R u-x,u+X /data/data/org.electrum.testnet.electrum/files/data/testnet/wallets
+adb$ run-as io.github.argentum925.argtestnet.argentarium cp /data/local/tmp/my_wallet /data/data/io.github.argentum925.argtestnet.argentarium/files/data/argtestnet/wallets/
+adb$ run-as io.github.argentum925.argtestnet.argentarium chmod -R 700 /data/data/io.github.argentum925.argtestnet.argentarium/files/data/argtestnet/wallets
+adb$ run-as io.github.argentum925.argtestnet.argentarium chmod -R u-x,u+X /data/data/io.github.argentum925.argtestnet.argentarium/files/data/argtestnet/wallets
 adb$ rm /data/local/tmp/my_wallet
 ```
 
@@ -178,19 +178,19 @@ Run `$ adb shell pm list users` to get a list of all existing users, and take no
 
 Instead of `/data/data/{app.path}`, private app data is stored at `/data/user/{userId}/{app.path}`.
 
-Further, instead of `adb$ run-as org.electrum.electrum`,
-you need `adb$ run-as org.electrum.electrum --user {userId}`.
+Further, instead of `adb$ run-as io.github.argentum925.argentarium`,
+you need `adb$ run-as io.github.argentum925.argentarium --user {userId}`.
 
 ### How to investigate diff between binaries if reproducibility fails?
 ```
 cd dist/
-unzip Electrum-*.apk1 -d apk1
+unzip argentarium-*.apk1 -d apk1
 mkdir apk1/assets/private_mp3/
 tar -xzvf apk1/assets/private.tar --directory apk1/assets/private_mp3/
 mkdir apk1/lib/_libpybundle/
 tar -xzvf apk1/lib/*/libpybundle.so --directory apk1/lib/_libpybundle/
 
-unzip Electrum-*.apk2 -d apk2
+unzip argentarium-*.apk2 -d apk2
 mkdir apk2/assets/private_mp3/
 tar -xzvf apk2/assets/private.tar --directory apk2/assets/private_mp3/
 mkdir apk2/lib/_libpybundle/
@@ -226,5 +226,5 @@ However, it is possible to resign the apk manually with one's own key, using
 e.g. [`apksigner`](https://developer.android.com/studio/command-line/apksigner),
 mutating the apk in place, after which it should be possible to upgrade:
 ```
-apksigner sign --ks ~/wspace/electrum/contrib/android/android_debug.keystore Electrum-*-arm64-v8a-debug.apk
+apksigner sign --ks contrib/android/android_debug.keystore dist/argentarium-*-arm64-v8a-debug.apk
 ```

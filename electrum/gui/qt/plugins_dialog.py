@@ -107,7 +107,7 @@ class PluginDialog(WindowModalDialog):
         if not self.plugins.is_available(self.name):
             msg = "\n".join([
                 _('This plugin requires installation of additional dependencies.'),
-                _('For Electrum to recognize external packages, you need to run it from source.')
+                _('For argentarium to recognize external packages, you need to run it from source.')
             ])
             self.window.show_message(msg)
             return
@@ -186,7 +186,7 @@ class PluginsDialog(WindowModalDialog, MessageBoxMixin):
     _logger = get_logger(__name__)
 
     def __init__(self, config: 'SimpleConfig', plugins: 'Plugins', *, gui_object: Optional['ElectrumGui'] = None):
-        WindowModalDialog.__init__(self, None, _('Electrum Plugins'))
+        WindowModalDialog.__init__(self, None, _('argentarium Plugins'))
         self.gui_object = gui_object
         self.config = config
         self.plugins = plugins
@@ -337,7 +337,7 @@ class PluginsDialog(WindowModalDialog, MessageBoxMixin):
         d = PluginDialog(manifest, None, self, is_upgrade=True)
         if not d.exec():
             return
-        self.show_message(_('Please restart Electrum to use the new version.'))
+        self.show_message(_('Please restart argentarium to use the new version.'))
         self.show_list()
 
     def maybe_set_icon(self, label, name, icon_path, *, manifest: Optional['PluginMetadata'] = None):
@@ -402,7 +402,7 @@ class PluginsDialog(WindowModalDialog, MessageBoxMixin):
         if self.gui_object:
             self.gui_object.reload_windows()
         self.show_list()
-        self.show_message(_('Please restart Electrum to finish removing the plugin.'))
+        self.show_message(_('Please restart argentarium to finish removing the plugin.'))
         self.bring_to_front()
 
     def bring_to_front(self):

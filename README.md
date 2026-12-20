@@ -1,21 +1,19 @@
-# Electrum - Lightweight Bitcoin client
+# argentarium
+
+argentarium is a lightweight wallet for argentum, based on [Electrum](https://electrum.org/).
 
 ```
 Licence: MIT Licence
-Author: Thomas Voegtlin
+Author: Thomas Voegtlin (Electrum)
 Language: Python (>= 3.11)
-Homepage: https://electrum.org/
+Homepage: https://github.com/argentum925/argentarium
 ```
 
-[![Build Status](https://github.com/spesmilo/electrum/actions/workflows/builds.yml/badge.svg?branch=master)](https://github.com/spesmilo/electrum/actions/workflows/builds.yml)
-[![Test coverage statistics](https://coveralls.io/repos/github/spesmilo/electrum/badge.svg?branch=master)](https://coveralls.io/github/spesmilo/electrum?branch=master)
+[![Build Status](https://github.com/argentum925/argentarium/actions/workflows/builds.yml/badge.svg?branch=master)](https://github.com/argentum925/argentarium/actions/workflows/builds.yml)
 [![Help translate Electrum online](https://d322cqt584bo4o.cloudfront.net/electrum/localized.svg)](https://crowdin.com/project/electrum)
 
 
 ## Getting started
-
-_(If you've come here looking to simply run Electrum,
-[you may download it here](https://electrum.org/#download).)_
 
 Electrum itself is pure Python, and so are most of the required dependencies,
 but not everything. The following sections describe how to run from source, but here
@@ -77,7 +75,7 @@ build it into a folder of your choice and name the file in `ELECTRUM_ARGPOW_LIBR
 $ ./contrib/argpow/build.sh ~/.local/lib/argpow
 $ export ELECTRUM_ARGPOW_LIBRARY=~/.local/lib/argpow/libargpow.so
 ```
-Without it, Electrum shows a warning and cannot follow the chain.
+Without it, the wallet shows a warning and cannot follow the chain.
 
 #### cryptography
 
@@ -111,8 +109,8 @@ $ python3 -m pip install --user .
 ```
 
 This will download and install the Python dependencies used by
-Electrum instead of using the 'packages' directory.
-It will also place an executable named `electrum` in `~/.local/bin`,
+argentarium instead of using the 'packages' directory.
+It will also place an executable named `argentarium` in `~/.local/bin`,
 so make sure that is on your `PATH` variable.
 
 
@@ -123,8 +121,8 @@ and [for macOS](contrib/osx/README_macos.md))_
 
 Check out the code from GitHub:
 ```
-$ git clone https://github.com/spesmilo/electrum.git
-$ cd electrum
+$ git clone https://github.com/argentum925/argentarium.git
+$ cd argentarium
 $ git submodule update --init
 ```
 
@@ -139,7 +137,7 @@ $ sudo apt-get install gettext
 $ ./contrib/locale/build_locale.sh electrum/locale/locale electrum/locale/locale
 ```
 
-Finally, to start Electrum:
+Finally, to start the wallet:
 ```
 $ ./run_electrum
 ```
@@ -172,11 +170,6 @@ Any help testing the software, reporting or fixing bugs, reviewing pull requests
 and recent changes, writing tests, or helping with outstanding issues is very welcome.
 Implementing new features, or improving/refactoring the codebase, is of course
 also welcome, but to avoid wasted effort, especially for larger changes,
-we encourage discussing these on the issue tracker or IRC first.
-
-Besides [GitHub](https://github.com/spesmilo/electrum),
-most communication about Electrum development happens on IRC, in the
-`#electrum` channel on Libera Chat. The easiest way to participate on IRC is
-with the web client, [web.libera.chat](https://web.libera.chat/#electrum).
+we encourage discussing these on the issue tracker first.
 
 Please improve translations on [Crowdin](https://crowdin.com/project/electrum).

@@ -235,15 +235,15 @@ class SeedWidget(QWidget):
         if self.seed_type == 'bip39':
             message = ' '.join([
                 '<b>' + _('Warning') + ':</b>  ',
-                _('BIP39 seeds can be imported in Electrum, so that users can access funds locked in other wallets.'),
+                _('BIP39 seeds can be imported in argentarium, so that users can access funds locked in other wallets.'),
                 _('However, we do not generate BIP39 seeds, because they do not meet our safety standard.'),
                 _('BIP39 seeds do not include a version number, which compromises compatibility with future software.'),
-                _('We do not guarantee that BIP39 imports will always be supported in Electrum.'),
+                _('We do not guarantee that BIP39 imports will always be supported in argentarium.'),
             ])
         elif self.seed_type == 'slip39':
             message = ' '.join([
                 '<b>' + _('Warning') + ':</b>  ',
-                _('SLIP39 seeds can be imported in Electrum, so that users can access funds locked in other wallets.'),
+                _('SLIP39 seeds can be imported in argentarium, so that users can access funds locked in other wallets.'),
                 _('However, we do not generate SLIP39 seeds.'),
             ])
         else:
@@ -422,7 +422,7 @@ class KeysWidget(QWidget):
 class SeedDialog(WindowModalDialog):
 
     def __init__(self, parent, seed, passphrase, *, config: 'SimpleConfig'):
-        WindowModalDialog.__init__(self, parent, ('Electrum - ' + _('Seed')))
+        WindowModalDialog.__init__(self, parent, ('argentarium - ' + _('Seed')))
         self.setMinimumWidth(400)
         vbox = QVBoxLayout(self)
         title = _("Your wallet generation seed is:")

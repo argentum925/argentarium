@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from electrum.plugin import Plugins, DeviceInfo
     from electrum.gui.qt import QElectrumApplication
 
-WIF_HELP_TEXT = (_('WIF keys are typed in Electrum, based on script type.') + '\n\n' +
+WIF_HELP_TEXT = (_('WIF keys are typed in argentarium, based on script type.') + '\n\n' +
                  _('A few examples') + ':\n' +
                  'p2pkh:KxZcY47uGp9a...       \t-> 1DckmggQM...\n' +
                  'p2wpkh-p2sh:KxZcY47uGp9a... \t-> 3NhNeZQXF...\n' +
@@ -245,7 +245,7 @@ class WalletWizardComponent(WizardComponent, ABC):
 
 class WCWalletName(WalletWizardComponent, Logger):
     def __init__(self, parent, wizard):
-        WalletWizardComponent.__init__(self, parent, wizard, title=_('Electrum wallet'))
+        WalletWizardComponent.__init__(self, parent, wizard, title=_('argentarium'))
         Logger.__init__(self)
 
         path = wizard._path
@@ -395,7 +395,7 @@ class WCWalletType(WalletWizardComponent):
             ChoiceItem(key='standard', label=_('Standard wallet')),
             ChoiceItem(key='2fa', label=_('Wallet with two-factor authentication')),
             ChoiceItem(key='multisig', label=_('Multi-signature wallet')),
-            ChoiceItem(key='imported', label=_('Import Bitcoin addresses or private keys')),
+            ChoiceItem(key='imported', label=_('Import argentum addresses or private keys')),
         ]
         choices = [c for c in wallet_kinds if c.key in wallet_types]
         if not constants.net.SEGWIT_ENABLED:
@@ -967,9 +967,9 @@ class WCMultisig(WalletWizardComponent):
 
 class WCImport(WalletWizardComponent):
     def __init__(self, parent, wizard):
-        WalletWizardComponent.__init__(self, parent, wizard, title=_('Import Bitcoin Addresses or Private Keys'))
+        WalletWizardComponent.__init__(self, parent, wizard, title=_('Import argentum Addresses or Private Keys'))
         message = _(
-            'Enter a list of Bitcoin addresses (this will create a watching-only wallet), or a list of private keys.')
+            'Enter a list of argentum addresses (this will create a watching-only wallet), or a list of private keys.')
         header_layout = QHBoxLayout()
         label = WWLabel(message)
         label.setMinimumWidth(400)
@@ -1261,7 +1261,7 @@ class WCChooseHWDevice(WalletWizardComponent, Logger):
                 if platform.is_windows():
                     msg += _('If your device is not detected on Windows, go to "Settings", "Devices", "Connected devices", '
                              'and do "Remove device". Then, plug your device again.') + '\n'
-                    msg += _('While this is less than ideal, it might help if you run Electrum as Administrator.') + '\n'
+                    msg += _('While this is less than ideal, it might help if you run argentarium as Administrator.') + '\n'
                 elif platform.is_linux():
                     msg += _('On Linux, you might have to add a new permission to your udev rules.') + '\n'
 

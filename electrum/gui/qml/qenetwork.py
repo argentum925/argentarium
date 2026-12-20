@@ -1,3 +1,4 @@
+import re
 from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import pyqtProperty, pyqtSignal, QObject, pyqtSlot
@@ -289,7 +290,7 @@ class QENetwork(QObject, QtEventListener):
 
     @pyqtProperty(str, notify=dataChanged)
     def networkName(self):
-        return constants.net.__name__.replace('Bitcoin', '')
+        return re.sub('^(bitcoin|argentum)', '', constants.net.__name__, flags=re.IGNORECASE)
 
     @pyqtProperty('QVariantMap', notify=proxyChanged)
     def proxy(self):

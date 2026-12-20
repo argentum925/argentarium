@@ -1,12 +1,12 @@
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import QTimer, QEvent
+from PyQt6.QtCore import Qt, QTimer, QEvent
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import QLabel, QHBoxLayout, QScrollArea
 
 from electrum.i18n import _
 from electrum.wizard import TermsOfUseWizard
-from electrum.gui.qt.util import icon_path, WWLabel
+from electrum.gui.qt.util import ColorScheme, icon_path, WWLabel
 from electrum.gui import messages
 from .wizard import QEAbstractWizard, WizardComponent
 
@@ -33,12 +33,13 @@ class QETermsOfUseWizard(TermsOfUseWizard, QEAbstractWizard):
 class WCTermsOfUseScreen(WizardComponent):
     def __init__(self, parent, wizard):
         WizardComponent.__init__(self, parent, wizard, title='')
-        self.wizard_title = _('Electrum Terms of Use')
+        self.wizard_title = _('argentarium Terms of Use')
+        look = '_dark' if ColorScheme.dark_scheme else ''
         self.img_label = QLabel()
-        pixmap = QPixmap(icon_path('electrum_darkblue_1.png'))
+        pixmap = QPixmap(icon_path(f'electrum_darkblue_1{look}.png'))
         self.img_label.setPixmap(pixmap)
         self.img_label2 = QLabel()
-        pixmap = QPixmap(icon_path('electrum_text.png'))
+        pixmap = QPixmap(icon_path(f'electrum_text{look}.png'))
         self.img_label2.setPixmap(pixmap)
         hbox_img = QHBoxLayout()
         hbox_img.addStretch(1)
@@ -47,6 +48,10 @@ class WCTermsOfUseScreen(WizardComponent):
         hbox_img.addStretch(1)
 
         self.layout().addLayout(hbox_img)
+        self.name_label = WWLabel(messages.MSG_ARGENTARIUM_NAME)  # what the name means
+        self.name_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.name_label.setStyleSheet("font-style: italic")
+        self.layout().addWidget(self.name_label)
         self.layout().addSpacing(15)
 
         self.tos_label = WWLabel()

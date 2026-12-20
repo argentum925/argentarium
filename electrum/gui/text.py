@@ -65,7 +65,7 @@ class ElectrumGui(BaseElectrumGui, EventListener):
         storage = WalletStorage(config.get_wallet_path())
         password = None
         if not storage.file_exists():
-            print("Wallet not found. try 'electrum create'")
+            print("Wallet not found. try 'argentarium create'")
             exit()
         if storage.is_encrypted():
             password = getpass.getpass('Password:', stream=None)
@@ -639,7 +639,7 @@ class ElectrumGui(BaseElectrumGui, EventListener):
                 URI=None,
             )
         else:
-            self.show_message(_('Invalid Bitcoin address'))
+            self.show_message(_('Invalid argentum address'))
             return None
         return invoice
 

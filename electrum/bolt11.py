@@ -310,7 +310,7 @@ class BOLT11Addr:
             value = Decimal(value)
         assert isinstance(value, Decimal)
         if value.is_nan() or not (0 < value <= constants.net.COIN_LIMIT):
-            raise BOLT11InvoiceException(f"amount is out-of-bounds: {value!r} BTC")
+            raise BOLT11InvoiceException(f"amount is out-of-bounds: {value!r} ARG")
         if value * 10**12 % 10:
             # max resolution is millisatoshi
             raise BOLT11InvoiceException(f"Cannot encode {value!r}: too many decimal places")

@@ -17,7 +17,7 @@ bin/
 .idea
 .mypy_cache
 .vscode
-electrum_data
+argentarium_data
 .DS_Store
 contrib/trigger_website
 contrib/trigger_binaries

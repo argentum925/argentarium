@@ -1460,7 +1460,7 @@ class WalletDBUpgrader(Logger):
             if not bitcoin.is_address(first_address):
                 neutered_addr = first_address[:5] + '..' + first_address[-2:]
                 raise WalletFileException(
-                    f"The addresses in this wallet are not bitcoin addresses. "
+                    f"The addresses in this wallet are not argentum addresses. "
                     f"e.g. {neutered_addr} (len={len(first_address)})")
         # if so, save genesis hash
         self.data['genesis_blockhash'] = constants.net.GENESIS
@@ -1669,7 +1669,7 @@ class WalletDBUpgrader(Logger):
         if not seed_version:
             seed_version = OLD_SEED_VERSION if len(self.get('master_public_key','')) == 128 else NEW_SEED_VERSION
         if seed_version > FINAL_SEED_VERSION:
-            raise WalletFileException('This version of Electrum ({}) is too old to open this wallet.\n'
+            raise WalletFileException('This version of argentarium ({}) is too old to open this wallet.\n'
                                       '(highest supported storage version: {}, version of this file: {})'
                                       .format(ELECTRUM_VERSION, FINAL_SEED_VERSION, seed_version))
         if seed_version == 14 and self.get('seed_type') == 'segwit':

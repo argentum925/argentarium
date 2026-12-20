@@ -907,7 +907,7 @@ class Abstract_Wallet(ABC, Logger, EventListener):
         if self.is_watching_only():
             raise UserFacingException(_("This is a watching-only wallet"))
         if not is_address(address):
-            raise UserFacingException(_('Invalid bitcoin address: {}').format(address))
+            raise UserFacingException(_('Invalid argentum address: {}').format(address))
         if not self.is_mine(address):
             raise UserFacingException(_('Address not in wallet: {}').format(address))
         index = self.get_address_index(address)
@@ -3362,7 +3362,7 @@ class Abstract_Wallet(ABC, Logger, EventListener):
             address = address.strip()
             message = message.strip()
         if not bitcoin.is_address(address):
-            raise UserFacingException(_("Invalid Bitcoin address."))
+            raise UserFacingException(_("Invalid argentum address."))
         if self.is_watching_only():
             raise UserFacingException(_("This is a watching-only wallet."))
         if not self.is_mine(address):
@@ -3377,7 +3377,7 @@ class Abstract_Wallet(ABC, Logger, EventListener):
                      "private key, and verifying with the corresponding public key. The "
                      "address you have entered does not have a unique public key, so these "
                      "operations cannot be performed.") + "\n\n"
-                + _("The operation is undefined. Not just in Electrum, but in general.")
+                + _("The operation is undefined. Not just in argentarium, but in general.")
             )
         index = self.get_address_index(address)
         return self.keystore.sign_message(index, message, password, script_type=txin_type)
@@ -3394,7 +3394,7 @@ class Abstract_Wallet(ABC, Logger, EventListener):
             signature = signature.strip()
             message = message.strip()
         if not is_address(address):
-            raise UserFacingException(_("Invalid Bitcoin address."))
+            raise UserFacingException(_("Invalid argentum address."))
         try:
             sig = base64.b64decode(signature, validate=True)
         except ValueError:

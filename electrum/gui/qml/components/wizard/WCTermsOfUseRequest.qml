@@ -30,6 +30,14 @@ WizardComponent {
 
             Label {
                 Layout.fillWidth: true
+                text: Config.getTranslatedMessage('MSG_ARGENTARIUM_NAME')
+                font.italic: true
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+            }
+
+            Label {
+                Layout.fillWidth: true
                 text: qsTr("Terms of Use")
                 font.pixelSize: constants.fontSizeLarge
                 font.bold: true

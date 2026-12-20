@@ -55,7 +55,7 @@ Pane {
                                 if (Config.language != currentValue) {
                                     Config.language = currentValue
                                     var dialog = app.messageDialog.createObject(app, {
-                                        text: qsTr('Please restart Electrum to activate the new GUI settings')
+                                        text: qsTr('Please restart argentarium to activate the new GUI settings')
                                     })
                                     dialog.open()
                                 }
@@ -89,12 +89,13 @@ Pane {
                         }
                         Label {
                             Layout.fillWidth: true
-                            text: qsTr('Add thousands separators to bitcoin amounts')
+                            text: qsTr('Add thousands separators to argentum amounts')
                             wrapMode: Text.Wrap
                         }
                     }
 
                     RowLayout {
+                        visible: Daemon.fx.available
                         spacing: 0
                         Switch {
                             id: fiatEnable
@@ -112,6 +113,7 @@ Pane {
 
                     ElComboBox {
                         id: currencies
+                        visible: Daemon.fx.available
                         model: Daemon.fx.currencies
                         enabled: Daemon.fx.enabled
                         onCurrentValueChanged: {
@@ -121,6 +123,7 @@ Pane {
                     }
 
                     RowLayout {
+                        visible: Daemon.fx.available
                         Layout.columnSpan: 2
                         Layout.fillWidth: true
                         spacing: 0
@@ -140,12 +143,14 @@ Pane {
                     }
 
                     Label {
+                        visible: Daemon.fx.available
                         text: qsTr('Exchange rate provider')
                         enabled: Daemon.fx.enabled
                     }
 
                     ElComboBox {
                         id: rateSources
+                        visible: Daemon.fx.available
                         enabled: Daemon.fx.enabled
                         model: Daemon.fx.rateSources
                         onModelChanged: {
@@ -408,7 +413,7 @@ Pane {
                                     if (!checked) {
                                         var dialog = app.messageDialog.createObject(app, {
                                             title: qsTr('Are you sure?'),
-                                            text: qsTr('Electrum will have to download the Lightning Network graph, which is not recommended on mobile.'),
+                                            text: qsTr('argentarium will have to download the Lightning Network graph, which is not recommended on mobile.'),
                                             yesno: true
                                         })
                                         dialog.accepted.connect(function() {

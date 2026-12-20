@@ -10,7 +10,7 @@ import "controls"
 Pane {
     objectName: 'About'
 
-    property string title: qsTr("About Electrum")
+    property string title: qsTr("About argentarium")
 
     Flickable {
         anchors.fill: parent
@@ -32,8 +32,49 @@ Pane {
                     id: electrum_logo
                     width: parent.width
                     height: width
-                    source: '../../icons/electrum_presplash.png'
+                    source: '../../icons/electrum_about.png'
                 }
+            }
+
+            Label {
+                text: Config.getTranslatedMessage('MSG_ARGENTARIUM_NAME')
+                font.italic: true
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                Layout.columnSpan: 2
+                Layout.preferredWidth: parent.width
+            }
+            Label {
+                text: Config.getTranslatedMessage('MSG_ARGENTARIUM_BOOK')
+                font.italic: true
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                Layout.columnSpan: 2
+                Layout.preferredWidth: parent.width
+            }
+            Label {
+                text: Config.getTranslatedMessage('MSG_ARGENTARIUM_LINE')
+                font.italic: true
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                Layout.columnSpan: 2
+                Layout.preferredWidth: parent.width
+                Layout.bottomMargin: constants.paddingLarge
+            }
+
+            Image {  // the coin's logo, not the app's
+                source: '../../icons/argentum_dark.png'
+                Layout.preferredWidth: 64
+                Layout.preferredHeight: 64
+                Layout.columnSpan: 2
+                Layout.alignment: Qt.AlignHCenter
+            }
+            Label {
+                text: qsTr('The wallet for argentum.')
+                horizontalAlignment: Text.AlignHCenter
+                Layout.columnSpan: 2
+                Layout.alignment: Qt.AlignHCenter
+                Layout.bottomMargin: constants.paddingLarge
             }
 
             Label {
@@ -55,12 +96,12 @@ Pane {
                 Layout.alignment: Qt.AlignRight
             }
             Label {
-                text: '<a href="https://electrum.org">https://electrum.org</a>'
+                text: '<a style="color: #c3c7c7" href="https://github.com/argentum925/argentarium">github.com/argentum925/argentarium</a>'
                 textFormat: Text.RichText
                 onLinkActivated: Qt.openUrlExternally(link)
             }
             Label {
-                text: qsTr('Developers')
+                text: qsTr('Electrum developers')
                 Layout.alignment: Qt.AlignRight
             }
             Label {
@@ -72,7 +113,8 @@ Pane {
                 Layout.columnSpan: 2
             }
             Label {
-                text: qsTr('Distributed by Electrum Technologies GmbH')
+                text: qsTr('Based on Electrum.') + '\n' + qsTr('Not distributed by Electrum Technologies GmbH.')
+                horizontalAlignment: Text.AlignHCenter
                 Layout.columnSpan: 2
                 Layout.alignment: Qt.AlignHCenter
             }

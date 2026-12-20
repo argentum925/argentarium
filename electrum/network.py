@@ -50,7 +50,7 @@ from . import constants
 from . import dns_hacks
 from .transaction import Transaction
 from .blockchain import Blockchain, BlockchainManager
-from .argentum_warnings import ArgentumWarnings
+from .argentum_warnings import argentumWarnings
 from .interface import (
     Interface, PREFERRED_NETWORK_PROTOCOL, RequestTimedOut, NetworkTimeout, BUCKET_NAME_OF_ONION_SERVERS,
     NetworkException, RequestCorrupted, ServerAddr, TxBroadcastError, KNOWN_ELEC_PROTOCOL_TRANSPORTS,
@@ -375,7 +375,7 @@ class Network(Logger, NetworkRetryManager[ServerAddr]):
         self.banner = ''
         self.donation_address = ''
         # argentum: problems that stop the wallet from following the chain, for the user interfaces to show
-        self.argentum_warnings = ArgentumWarnings()
+        self.argentum_warnings = argentumWarnings()
         self.argentum_warnings.check_library()
         self.relay_fee = None  # type: Optional[int]
 

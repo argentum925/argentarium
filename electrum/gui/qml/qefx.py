@@ -3,6 +3,7 @@ from decimal import Decimal
 
 from PyQt6.QtCore import pyqtProperty, pyqtSignal, pyqtSlot, QObject, QRegularExpression
 
+from electrum import constants
 from electrum.bitcoin import COIN
 from electrum.exchange_rate import FxThread
 from electrum.logging import get_logger
@@ -96,6 +97,10 @@ class QEFX(QObject, QtEventListener):
         if source != self.rateSource:
             self.fx.set_exchange(source)
             self.rateSourceChanged.emit()
+
+    @pyqtProperty(bool, constant=True)
+    def available(self):
+        return constants.net.HAS_FIAT_RATES
 
     enabledUpdated = pyqtSignal()  # curiously, enabledChanged is clashing, so name it enabledUpdated
     @pyqtProperty(bool, notify=enabledUpdated)

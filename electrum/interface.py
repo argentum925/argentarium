@@ -388,7 +388,7 @@ class TxBroadcastHashMismatch(TxBroadcastError):
     def get_message_for_gui(self):
         return "{}\n{}\n\n{}" \
             .format(_("The server returned an unexpected transaction ID when broadcasting the transaction."),
-                    _("Consider trying to connect to a different server, or updating Electrum."),
+                    _("Consider trying to connect to a different server, or updating argentarium."),
                     str(self))
 
 
@@ -396,7 +396,7 @@ class TxBroadcastServerReturnedError(TxBroadcastError):
     def get_message_for_gui(self):
         return "{}\n{}\n\n{}" \
             .format(_("The server returned an error when broadcasting the transaction."),
-                    _("Consider trying to connect to a different server, or updating Electrum."),
+                    _("Consider trying to connect to a different server, or updating argentarium."),
                     str(self))
 
 
@@ -404,7 +404,7 @@ class TxBroadcastUnknownError(TxBroadcastError):
     def get_message_for_gui(self):
         return "{}\n{}" \
             .format(_("Unknown error when broadcasting the transaction."),
-                    _("Consider trying to connect to a different server, or updating Electrum."))
+                    _("Consider trying to connect to a different server, or updating argentarium."))
 
 
 class _RSClient(RSClient):
@@ -1898,7 +1898,7 @@ def sanitize_tx_broadcast_response(server_msg) -> str:
         r"bad-txns-too-many-sigops": None,
         r"mempool min fee not met":
             ("mempool min fee not met\n" +
-             _("Your transaction is paying a fee that is so low that the bitcoin node cannot "
+             _("Your transaction is paying a fee that is so low that the argentum node cannot "
                "fit it into its mempool. The mempool is already full of hundreds of megabytes "
                "of transactions that all pay higher fees. Try to increase the fee.")),
         r"min relay fee not met": None,
@@ -1989,7 +1989,7 @@ def sanitize_tx_broadcast_response(server_msg) -> str:
         r"dust":
             (_("Transaction could not be broadcast due to dust outputs.\n"
                "Some of the outputs are too small in value, probably lower than 1000 satoshis.\n"
-               "Check the units, make sure you haven't confused e.g. mBTC and BTC.")),
+               "Check the units, make sure you haven't confused e.g. mARG and ARG.")),
         r"multi-op-return": _("The transaction was rejected because it contains multiple OP_RETURN outputs."),
     }
     for substring in policy_error_messages:

@@ -134,7 +134,7 @@ def _delete_old_logs(path, *, num_files_keep: int, max_total_size: int):
             counter = 0
         return basename, -counter
     files = sorted(
-        list(pathlib.Path(path).glob("electrum_log_*.log*")),
+        list(pathlib.Path(path).glob("argentarium_log_*.log*")),
         key=sortkey_oldest_first,
     )
     total_size = sum(os.stat(f).st_size for f in files)  # in bytes
@@ -168,7 +168,7 @@ def _configure_file_logging(
 
     timestamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     PID = os.getpid()
-    _logfile_path = log_directory / f"electrum_log_{timestamp}_{PID}.log"
+    _logfile_path = log_directory / f"argentarium_log_{timestamp}_{PID}.log"
     # we create the file with restrictive perms, instead of letting FileHandler create it
     with open(_logfile_path, "w+") as f:
         os_chmod(_logfile_path, 0o600)
@@ -336,7 +336,7 @@ def configure_logging(config: 'SimpleConfig', *, log_to_file: Optional[bool] = N
 
     from . import ELECTRUM_VERSION
     from .constants import GIT_REPO_URL
-    _logger.info(f"Electrum version: {ELECTRUM_VERSION} - https://electrum.org - {GIT_REPO_URL}")
+    _logger.info(f"argentarium version: {ELECTRUM_VERSION} - {GIT_REPO_URL}")
     _logger.info(f"Python version: {sys.version}. On platform: {describe_os_version()}")
     _logger.info(f"Logging to file: {str(_logfile_path)}")
     _logger.info(f"Log filters: verbosity {repr(verbosity)}")

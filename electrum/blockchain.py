@@ -166,7 +166,7 @@ class MissingPowContext(Exception):
         self.height = height
 
 
-class NoArgentumRule(MissingPowContext):
+class argentumRuleMissing(MissingPowContext):
     """argentum: this wallet has no rule for the height (below nBIP146Height, 2,977,000 on mainnet: the older difficulty
     and chain work rules are not built). Only a run without checkpoints reaches it, and such runs are not supported:
     the interface refuses them (Interface._fetch_pow_context). It is "cannot tell", never
@@ -668,7 +668,7 @@ class Blockchain(Logger):
         if path.exists():
             return
         elif not self.bc_mgr.headers_dir.exists():
-            raise FileNotFoundError('Electrum headers_dir does not exist. Was it deleted while running?')
+            raise FileNotFoundError('argentarium headers_dir does not exist. Was it deleted while running?')
         else:
             raise FileNotFoundError('Cannot find headers file but headers_dir is there. Should be at {}'.format(path))
 
@@ -790,7 +790,7 @@ class Blockchain(Logger):
 
         Headers below `header` come from this chain, and from chunk_headers for heights from chunk_start up (the chunk
         being checked is not stored yet). Raises MissingPowContext when a needed header is not stored, and its subclass
-        NoArgentumRule when this wallet has no rule for the height (mainnet below DigiShield: only without checkpoints).
+        argentumRuleMissing when this wallet has no rule for the height (mainnet below DigiShield: only without checkpoints).
         """
         net = constants.net
         p = net.DIGISHIELD
@@ -803,7 +803,7 @@ class Blockchain(Logger):
         if p.allow_min_difficulty_blocks and header['timestamp'] > at(last_height)['timestamp'] + p.target_spacing * 2:
             return limit
         if last_height < p.start_height:
-            raise NoArgentumRule(height, "difficulty")
+            raise argentumRuleMissing(height, "difficulty")
         first = last_height - p.n_algos * p.averaging_interval  # pindexFirst
         prev_algo = self._argentum_last_of_algo(at, last_height, argpow.algo_of(header['version']), p)
         if prev_algo is None or first < 0:
@@ -961,13 +961,13 @@ class Blockchain(Logger):
         the last checkpoint to `height`. Every chain holds the same blocks up to the checkpoint, so this orders chains
         as the node's totals from genesis do. Running totals are kept at the end of each group of 2016, by block hash.
         Raises MissingPowContext when a header that a block's work reads (up to 100 below it) is not stored, and
-        NoArgentumRule below nBIP146Height (only without checkpoints)."""
+        argentumRuleMissing below nBIP146Height (only without checkpoints)."""
         net = constants.net
         cp = net.max_checkpoint()
         if height <= cp:
             return 0
         if cp + 1 < net.DIGISHIELD.start_height:  # nBIP146Height; below it other tiers apply, not built here
-            raise NoArgentumRule(cp + 1, "chain work")
+            raise argentumRuleMissing(cp + 1, "chain work")
         at = self._argentum_reader(None, (), {})
         end, ends = height - (height + 1) % CHUNK_SIZE, []  # the last end of a group at or below height
         base, total = cp, 0

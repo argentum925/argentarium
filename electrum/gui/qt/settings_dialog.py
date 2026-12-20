@@ -31,7 +31,7 @@ from PyQt6.QtWidgets import (QComboBox,  QTabWidget, QDialog, QSpinBox,  QCheckB
                              QVBoxLayout, QGridLayout, QLineEdit, QWidget, QHBoxLayout)
 
 from electrum.i18n import _, get_gui_lang_names
-from electrum import util, platform
+from electrum import constants, util, platform
 from electrum.util import base_units_list, event_listener
 
 from electrum.gui.common_qt.util import QtEventListener
@@ -121,7 +121,7 @@ class SettingsDialog(QDialog, QtEventListener):
             if not use_trampoline:
                 if not window.question('\n'.join([
                         _("Are you sure you want to disable trampoline?"),
-                        _("Without this option, Electrum will need to sync with the Lightning network on every start."),
+                        _("Without this option, argentarium will need to sync with the Lightning network on every start."),
                         _("This may impact the reliability of your payments."),
                 ]), parent=self):
                     trampoline_cb.setCheckState(Qt.CheckState.Checked)
@@ -161,7 +161,7 @@ class SettingsDialog(QDialog, QtEventListener):
         # units
         units = base_units_list
         msg = (_('Base unit of your wallet.')
-               + '\n1 BTC = 1000 mBTC. 1 mBTC = 1000 bits. 1 bit = 100 sat.\n'
+               + '\n1 ARG = 1000 mARG. 1 mARG = 1000 bits. 1 bit = 100 sat.\n'
                + _('This setting affects the Send tab, and all balance related fields.'))
         unit_label = HelpLabel(_('Base unit') + ':', msg)
         unit_combo = QComboBox()
@@ -375,10 +375,11 @@ class SettingsDialog(QDialog, QtEventListener):
         tabs_info = [
             (gui_widgets, _('Appearance')),
             (units_widgets, _('Units')),
-            (fiat_widgets, _('Fiat')),
             (lightning_widgets, _('Lightning')),
             (misc_widgets, _('Misc')),
         ]
+        if constants.net.HAS_FIAT_RATES:
+            tabs_info.insert(2, (fiat_widgets, _('Fiat')))
         for widgets, name in tabs_info:
             tab = QWidget()
             tab_vbox = QVBoxLayout(tab)

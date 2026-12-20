@@ -1697,7 +1697,7 @@ class SwapManager(Logger):
                 "onchainAmount": swap.onchain_amount,
             }
         elif req_type == 'submarine':
-            raise Exception('Deprecated API. Please upgrade your version of Electrum')
+            raise Exception('Deprecated API. Please upgrade your version of argentarium')
         else:
             raise Exception('unsupported request type:' + req_type)
         return response

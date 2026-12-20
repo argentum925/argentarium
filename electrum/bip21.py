@@ -15,7 +15,7 @@ LIGHTNING_URI_SCHEME = 'lightning'
 
 # note: URI scheme handler registrations are duplicated all over the codebase:
 # - for Android:  contrib/android/bitcoin_intent.xml
-# - for Linux Desktop:  electrum.desktop
+# - for Linux Desktop:  argentarium.desktop
 # - for Windows (setup.exe):  contrib/build-wine/electrum.nsi
 # - for macOS:  contrib/osx/pyinstaller.spec
 
@@ -38,7 +38,7 @@ def parse_bip21_URI(uri: str) -> dict:
 
     if ':' not in uri:
         if not bitcoin.is_address(uri):
-            raise InvalidBitcoinURI("Not a bitcoin address")
+            raise InvalidBitcoinURI("Not an argentum address")
         return {'address': uri}
 
     try:
@@ -47,7 +47,7 @@ def parse_bip21_URI(uri: str) -> dict:
         raise InvalidBitcoinURI("failed to parse uri") from e
 
     if u.scheme.lower() != constants.net.BIP21_URI_SCHEME:
-        raise InvalidBitcoinURI("Not a bitcoin URI")
+        raise InvalidBitcoinURI("Not an argentum URI")
     address = u.path
 
     # python for android fails to parse query
@@ -67,7 +67,7 @@ def parse_bip21_URI(uri: str) -> dict:
     out = {k: v[0] for k, v in pq.items()}
     if address:
         if not bitcoin.is_address(address):
-            raise InvalidBitcoinURI(f"Invalid bitcoin address: {address}")
+            raise InvalidBitcoinURI(f"Invalid argentum address: {address}")
         out['address'] = address
     if 'amount' in out:
         am = out['amount']
@@ -79,7 +79,7 @@ def parse_bip21_URI(uri: str) -> dict:
             else:
                 amount = Decimal(am) * COIN
             if amount > constants.net.COIN_LIMIT * COIN or amount <= 0:
-                raise InvalidBitcoinURI(f"amount is out-of-bounds: {amount!r} BTC")
+                raise InvalidBitcoinURI(f"amount is out-of-bounds: {amount!r} ARG")
             out['amount'] = int(amount)
         except Exception as e:
             raise InvalidBitcoinURI(f"failed to parse 'amount' field: {repr(e)}") from e

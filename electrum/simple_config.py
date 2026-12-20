@@ -241,7 +241,7 @@ class SimpleConfig(Logger):
         # ~hack for easier testnet builds. pkgname subject to change.
         android_pkg_name = util.get_android_package_name()
         for chain in constants.NETS_LIST:
-            if android_pkg_name == f"org.electrum.{chain.cli_flag()}.electrum":
+            if android_pkg_name == f"io.github.argentum925.{chain.cli_flag()}.argentarium":
                 config_options[chain.cli_flag()] = True
 
     def get_selected_chain(self) -> Type[constants.AbstractNet]:
@@ -251,7 +251,7 @@ class SimpleConfig(Logger):
         if selected_chains:
             # note: if multiple are selected, we just pick one deterministically random
             return selected_chains[0]
-        return constants.ArgentumMainnet
+        return constants.argentumMainnet
 
     def electrum_path(self):
         path = self.electrum_path_root()
@@ -636,8 +636,8 @@ class SimpleConfig(Logger):
     NETWORK_AUTO_CONNECT = ConfigVar(
         'auto_connect', default=True, type_=bool,
         short_desc=lambda: _('Select server automatically'),
-        long_desc=lambda: _("If auto-connect is enabled, Electrum will always use a server that is on the longest blockchain. "
-                            "If it is disabled, you have to choose a server you want to use. Electrum will warn you if your server is lagging."),
+        long_desc=lambda: _("If auto-connect is enabled, argentarium will always use a server that is on the longest blockchain. "
+                            "If it is disabled, you have to choose a server you want to use. argentarium will warn you if your server is lagging."),
     )
     NETWORK_ONESERVER = ConfigVar(
         'oneserver', default=False, type_=bool,
@@ -646,7 +646,7 @@ class SimpleConfig(Logger):
             "This is only intended for connecting to your own fully trusted server. "
             "Using this option on a public server is a security risk and is discouraged."
             "\n\n"
-            "By default, Electrum tries to maintain connections to ~10 servers. "
+            "By default, argentarium tries to maintain connections to ~10 servers. "
             "One of these nodes gets selected to be the history server and will learn the wallet addresses. "
             "All the other nodes are *only* used for block header notifications. "
             "\n\n"
@@ -767,7 +767,7 @@ Downloading the network gossip uses quite some bandwidth and storage, and is not
 
 Note that static backups only allow you to request a force-close with the remote node. This assumes that the remote node is still online, did not lose its data, and accepts to force close the channel.
 
-If this is enabled, other nodes cannot open a channel to you. Channel recovery data is encrypted, so that only your wallet can decrypt it. However, blockchain analysis will be able to tell that the transaction was probably created by Electrum."""),
+If this is enabled, other nodes cannot open a channel to you. Channel recovery data is encrypted, so that only your wallet can decrypt it. However, blockchain analysis will be able to tell that the transaction was probably created by argentarium."""),
     )
     LIGHTNING_TO_SELF_DELAY_CSV = ConfigVar('lightning_to_self_delay', default=7 * 144, type_=int)
     LIGHTNING_MAX_FUNDING_SAT = ConfigVar('lightning_max_funding_sat', default=LN_MAX_FUNDING_SAT_LEGACY, type_=int)
@@ -892,7 +892,7 @@ Warning: setting this to too low will result in lots of payment failures."""),
     )
     BTC_AMOUNTS_ADD_THOUSANDS_SEP = ConfigVar(
         'amt_add_thousands_sep', default=False, type_=bool,
-        short_desc=lambda: _("Add thousand separators to bitcoin amounts"),
+        short_desc=lambda: _("Add thousand separators to argentum amounts"),
     )
 
     BLOCK_EXPLORER = ConfigVar(

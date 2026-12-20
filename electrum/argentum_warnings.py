@@ -17,7 +17,7 @@ _logger = get_logger(__name__)
 LIBRARY = 'library'
 
 
-class ArgentumWarnings:
+class argentumWarnings:
 
     def __init__(self):
         self._texts = {}  # type: Dict[str, str]
