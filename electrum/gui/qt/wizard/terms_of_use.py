@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import QLabel, QHBoxLayout, QScrollArea
 from electrum.i18n import _
 from electrum.wizard import TermsOfUseWizard
 from electrum.gui.qt.util import ColorScheme, icon_path, WWLabel
+from electrum import lore
 from electrum.gui import messages
 from .wizard import QEAbstractWizard, WizardComponent
 
@@ -41,6 +42,8 @@ class WCTermsOfUseScreen(WizardComponent):
         self.img_label2 = QLabel()
         pixmap = QPixmap(icon_path(f'electrum_text{look}.png'))
         self.img_label2.setPixmap(pixmap)
+        for label in (self.img_label, self.img_label2):
+            label.setToolTip(lore.line(wizard.config, 'logo'))
         hbox_img = QHBoxLayout()
         hbox_img.addStretch(1)
         hbox_img.addWidget(self.img_label)

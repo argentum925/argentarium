@@ -95,6 +95,24 @@ Pane {
                     }
 
                     RowLayout {
+                        Layout.columnSpan: 2
+                        Layout.fillWidth: true
+                        spacing: 0
+                        Switch {
+                            id: showLore
+                            onCheckedChanged: {
+                                if (activeFocus)
+                                    Config.showLore = checked
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: Config.shortDescFor('GUI_SHOW_LORE')
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    RowLayout {
                         visible: Daemon.fx.available
                         spacing: 0
                         Switch {
@@ -503,6 +521,7 @@ Pane {
         language.currentIndex = language.indexOfValue(Config.language)
         baseUnit.currentIndex = _baseunits.indexOf(Config.baseUnit)
         thousands.checked = Config.thousandsSeparator
+        showLore.checked = Config.showLore
         currencies.currentIndex = currencies.indexOfValue(Daemon.fx.fiatCurrency)
         historicRates.checked = Daemon.fx.historicRates
         rateSources.currentIndex = rateSources.indexOfValue(Daemon.fx.rateSource)

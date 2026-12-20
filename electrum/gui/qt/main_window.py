@@ -49,7 +49,7 @@ import electrum_ecc as ecc
 
 import electrum
 from electrum.gui import messages
-from electrum import keystore, constants, util, bitcoin, commands, lnutil, platform
+from electrum import keystore, constants, util, bitcoin, commands, lnutil, lore, platform
 from electrum.bitcoin import COIN, is_address, DummyAddress
 from electrum.plugin import run_hook
 from electrum.i18n import _
@@ -218,7 +218,8 @@ class ElectrumWindow(QMainWindow, MessageBoxMixin, Logger, QtEventListener):
         self.notes_tab = self.create_notes_tab()
         self.contacts_tab = self.create_contacts_tab()
         self.channels_tab = self.create_channels_tab()
-        tabs.addTab(self.create_history_tab(), read_QIcon("tab_history.png"), _('History'))
+        self.history_tab = self.create_history_tab()
+        tabs.addTab(self.history_tab, read_QIcon("tab_history.png"), _('History'))
         tabs.addTab(self.send_tab, read_QIcon("tab_send.png"), _('Send'))
         tabs.addTab(self.receive_tab, read_QIcon("tab_receive.png"), _('Receive'))
 
@@ -235,6 +236,7 @@ class ElectrumWindow(QMainWindow, MessageBoxMixin, Logger, QtEventListener):
         add_optional_tab(tabs, self.contacts_tab, read_QIcon("tab_contacts.png"), _("Con&tacts"))
         add_optional_tab(tabs, self.console_tab, read_QIcon("tab_console.png"), _("Con&sole"))
         add_optional_tab(tabs, self.notes_tab, read_QIcon("pen.png"), _("&Notes"))
+        self.update_lore()
 
         tabs.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
@@ -415,9 +417,14 @@ class ElectrumWindow(QMainWindow, MessageBoxMixin, Logger, QtEventListener):
                 except AttributeError:
                     pass
             self.tabs.insertTab(index, tab, tab.tab_icon, tab.tab_description.replace("&", ""))
+            self.update_lore()
         else:
             i = self.tabs.indexOf(tab)
             self.tabs.removeTab(i)
+
+    def update_lore(self):
+        for tab, key in ((self.history_tab, 'history'), (self.receive_tab, 'receive'), (self.addresses_tab, 'addresses')):
+            self.tabs.setTabToolTip(self.tabs.indexOf(tab), lore.line(self.config, key))  # no effect on a hidden tab
 
     def push_top_level_window(self, window):
         '''Used for e.g. tx dialog box to ensure new dialogs are appropriately
@@ -886,6 +893,8 @@ class ElectrumWindow(QMainWindow, MessageBoxMixin, Logger, QtEventListener):
         box = QMessageBox(self)
         box.setWindowTitle("argentarium")
         box.setIconPixmap(logo)
+        if logo_label := box.findChild(QLabel, "qt_msgboxex_icon_label"):
+            logo_label.setToolTip(lore.line(self.config, 'logo'))
         box.setText((_("Version")+" %s" % ELECTRUM_VERSION + "\n\n" +
                            messages.MSG_ARGENTARIUM_NAME + "\n\n" +
                            messages.MSG_ARGENTARIUM_BOOK + "\n\n" +
@@ -2743,6 +2752,8 @@ class ElectrumWindow(QMainWindow, MessageBoxMixin, Logger, QtEventListener):
         from .settings_dialog import SettingsDialog
         d = SettingsDialog(self, self.config)
         d.exec()
+        for window in self.gui_object.windows:
+            window.update_lore()
         if self.fx:
             self.fx.trigger_update()
         run_hook('close_settings_dialog')

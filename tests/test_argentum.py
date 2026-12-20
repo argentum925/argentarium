@@ -35,7 +35,7 @@ from electrum.fee_policy import FeePolicy
 from electrum.interface import _to_basic_header, GracefulDisconnect, Interface, PaddedRSTransport, RequestCorrupted, ServerAddr
 from electrum.network import Network
 from electrum.simple_config import SimpleConfig
-from electrum.transaction import BCDataStream, PartialTransaction, PartialTxOutput, SerializationError, Transaction, parse_output, script_GetOp
+from electrum.transaction import BCDataStream, PartialTransaction, PartialTxOutput, SerializationError, Transaction, TxInput, TxOutpoint, TxOutput, parse_output, script_GetOp
 from electrum.address_synchronizer import TX_HEIGHT_UNCONFIRMED
 from electrum.contacts import Contacts
 from electrum.plugin import Plugins
@@ -2723,6 +2723,122 @@ class TestLeftoversOfBitcoin(argentumTestCase):
                 self.assertEqual(f"{scheme}:?lightning=lnxyz", Request.get_bip21_URI(request, lightning_invoice="lnxyz"))
 
 
+class TestLore(argentumTestCase):
+
+    OWL = "An owl has landed."
+
+    def setUp(self):
+        super().setUp()
+        self.config = SimpleConfig({"electrum_path": self.electrum_path})
+
+    def receive(self, wallet, value: int, n: int) -> Transaction:
+        """Adds a real transaction from someone else to the wallet. n: makes it a different one"""
+        tx = Transaction(None)
+        tx._inputs = [TxInput(prevout=TxOutpoint(txid=bytes([n]) * 32, out_idx=0), script_sig=b"")]
+        tx._outputs = [TxOutput.from_address_and_value(wallet.get_receiving_addresses()[0], value)]
+        tx._locktime, tx._version = 0, 2
+        tx = Transaction(tx.serialize())
+        self.assertTrue(wallet.adb.add_transaction(tx))
+        return tx
+
+    def new_wallet(self):
+        from electrum.wallet import restore_wallet_from_text
+        return restore_wallet_from_text(
+            "cram swing cover prefer miss modify ritual silly deliver chunk behind inform able", path=None, gap_limit=2, config=self.config)["wallet"]
+
+    async def test_lines_below_a_received_payment(self):
+        wallet = self.new_wallet()
+        message = lambda value, n: wallet.get_user_notifications_for_new_txns([self.receive(wallet, value, n)])[0].split("\n")
+        first = message(5 * COIN, 1)
+        self.assertTrue(first[0].startswith("New transaction: received 5"), first)  # the real message stays first
+        self.assertEqual([self.OWL], first[1:])
+        for n, (value, lines) in enumerate((
+                (5 * COIN, []),  # only the first coins bring the owl
+                (47 * COIN, ["47. The number of silver."]),
+                (925 * COIN, ["925. Sterling."]),
+                (999 * COIN, ["999. As pure as it gets."]),
+                (47 * COIN + 1, []), (47 * COIN - 1, []), (47, [])), start=2):
+            with self.subTest(value=value):
+                self.assertEqual(lines, message(value, n)[1:])
+
+    async def test_both_lines_when_the_first_payment_is_a_special_one(self):
+        wallet = self.new_wallet()
+        self.assertEqual([self.OWL, "47. The number of silver."],
+                         wallet.get_user_notifications_for_new_txns([self.receive(wallet, 47 * COIN, 1)])[0].split("\n")[1:])
+
+    async def test_no_line_below_coins_that_come_from_the_wallet_itself(self):
+        wallet = self.new_wallet()
+        tx = self.receive(wallet, 47 * COIN, 1)
+        delta = wallet.get_wallet_delta(tx)
+        with mock.patch.object(wallet, "get_wallet_delta", return_value=delta._replace(is_any_input_ismine=True)):
+            self.assertNotIn("\n", wallet.get_user_notifications_for_new_txns([tx])[0])
+
+    async def test_the_switch_turns_everything_off(self):
+        from electrum import lore
+        self.assertTrue(self.config.GUI_SHOW_LORE)
+        self.assertTrue(all(lore.line(self.config, key) for key in lore.LINES))
+        self.config.GUI_SHOW_LORE = False
+        self.assertEqual([""] * len(lore.LINES), [lore.line(self.config, key) for key in lore.LINES])
+        wallet = self.new_wallet()
+        self.assertNotIn("\n", wallet.get_user_notifications_for_new_txns([self.receive(wallet, 47 * COIN, 1)])[0])
+
+    def test_places_in_the_desktop_wallet(self):
+        code = """if 1:
+            import sys
+            from types import SimpleNamespace
+            from unittest import mock
+            try:
+                from PyQt6.QtWidgets import QApplication, QCheckBox, QTabWidget, QWidget
+                from electrum.gui.qt.history_list import HistoryList
+                from electrum.gui.qt.main_window import ElectrumWindow
+                from electrum.gui.qt.settings_dialog import SettingsDialog
+            except ImportError as e:
+                sys.exit(f"no desktop gui: {e!r}")
+            from electrum.simple_config import SimpleConfig
+            app = QApplication([])
+            config = SimpleConfig({"electrum_path": sys.argv[1]})
+            view = SimpleNamespace(config=config, wallet=mock.Mock(), hm=mock.Mock())
+            window = SimpleNamespace(config=config, tabs=QTabWidget(), network=None, app=mock.MagicMock(), fx=None, wallet=mock.MagicMock())
+            for name in ("history_tab", "send_tab", "receive_tab", "addresses_tab"):
+                setattr(window, name, QWidget())
+                window.tabs.addTab(getattr(window, name), name)
+            def show():
+                ElectrumWindow.update_lore(window)
+                print([window.tabs.tabToolTip(i) for i in range(4)])
+                for rows, synced in ((0, True), (1, True), (0, False)):
+                    view.hm.rowCount.return_value = rows
+                    view.wallet.is_up_to_date.return_value = synced
+                    print([HistoryList.empty_line(view)])
+            show()
+            box, = [b for b in SettingsDialog(window, config).findChildren(QCheckBox) if b.text() == "Show silver lore"]
+            assert box.isChecked()
+            box.setChecked(False)
+            show()
+        """
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        r = subprocess.run([sys.executable, "-B", "-c", code, self.electrum_path], cwd=root, capture_output=True, text=True, timeout=60,
+                           env=dict(os.environ, QT_QPA_PLATFORM="offscreen"))
+        if "no desktop gui" in r.stderr:
+            self.skipTest(r.stderr)
+        self.assertEqual(0, r.returncode, r.stderr)
+        shown = [ast.literal_eval(line) for line in r.stdout.splitlines()]
+        self.assertEqual([["Silver remembers every hand it passes through.", "", "Leave the door open. The owl knows the way.", "Many doors, one treasure."],
+                          ["The argentarium is empty. Your first silver is still on its way."], [""], [""]], shown[:4])  # nothing on Send
+        self.assertEqual([[""] * 4, [""], [""], [""]], shown[4:])
+
+    def test_line_in_the_empty_history_of_the_phone(self):
+        try:
+            from electrum.gui.qml.qeconfig import QEConfig
+        except ImportError as e:
+            self.skipTest(f"needs the phone gui: {e!r}")
+        with mock.patch.object(QEConfig, "instance", None):  # QEConfig allows one: leave none behind for other tests
+            qeconfig = QEConfig(self.config)
+        self.assertEqual("The argentarium is empty. Your first silver is still on its way.", qeconfig.loreEmptyHistory)
+        qeconfig.showLore = False
+        self.assertFalse(self.config.GUI_SHOW_LORE)
+        self.assertEqual("", qeconfig.loreEmptyHistory)
+
+
 class TestNames(argentumTestCase):
     """The app is argentarium: its own name, its own identity on each system, and no text that speaks of Bitcoin."""
 
@@ -2851,8 +2967,9 @@ class TestNames(argentumTestCase):
             with mock.patch.object(terms_of_use.ColorScheme, "dark_scheme", dark), \
                     mock.patch.multiple(terms_of_use, QPixmap=mock.DEFAULT, QLabel=mock.DEFAULT, QHBoxLayout=mock.DEFAULT, WWLabel=mock.DEFAULT) as m, \
                     mock.patch.object(terms_of_use.WizardComponent, "__init__"):
-                terms_of_use.WCTermsOfUseScreen.__init__(mock.Mock(), None, None)
+                terms_of_use.WCTermsOfUseScreen.__init__(mock.Mock(), None, SimpleNamespace(config=SimpleConfig({"electrum_path": self.electrum_path})))
                 shown[dark] = [c.args[0] for c in m["QPixmap"].call_args_list]
+                m["QLabel"].return_value.setToolTip.assert_called_with("Pure silver. 999.")
         self.assertEqual(["electrum_darkblue_1.png", "electrum_text.png"], [os.path.basename(p) for p in shown[False]])
         self.assertEqual(["electrum_darkblue_1_dark.png", "electrum_text_dark.png"], [os.path.basename(p) for p in shown[True]])
         for path in shown[False] + shown[True]:
@@ -2872,7 +2989,7 @@ class TestNames(argentumTestCase):
                 mock.patch.object(terms_of_use.WizardComponent, "__init__"):
             m["WWLabel"].side_effect = lambda *args: mock.Mock(first_text=args)
             page = mock.Mock()
-            terms_of_use.WCTermsOfUseScreen.__init__(page, None, None)
+            terms_of_use.WCTermsOfUseScreen.__init__(page, None, SimpleNamespace(config=SimpleConfig({"electrum_path": self.electrum_path})))
         added = [c.args[0] for c in page.layout().addWidget.call_args_list]
         self.assertEqual([(messages.MSG_ARGENTARIUM_NAME,), ()], [w.first_text for w in added])  # the line, then the terms
         added[1].setText.assert_called_once_with(messages.MSG_TERMS_OF_USE)

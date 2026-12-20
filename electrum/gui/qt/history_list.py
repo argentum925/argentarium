@@ -32,14 +32,14 @@ import threading
 import enum
 from decimal import Decimal
 
-from PyQt6.QtGui import QFont, QBrush, QColor
+from PyQt6.QtGui import QFont, QBrush, QColor, QPainter, QPalette
 from PyQt6.QtCore import (Qt, QPersistentModelIndex, QModelIndex,
                           QSortFilterProxyModel, QVariant, QItemSelectionModel, QDate, QPoint)
 from PyQt6.QtWidgets import (QMenu, QHeaderView, QLabel, QPushButton, QComboBox, QVBoxLayout, QCalendarWidget,
                              QGridLayout)
 
 from electrum.gui import messages
-from electrum import constants
+from electrum import constants, lore
 from electrum.address_synchronizer import TX_HEIGHT_LOCAL
 from electrum.i18n import _
 from electrum.util import (block_explorer_URL, profiler, TxMinedInfo,
@@ -519,6 +519,18 @@ class HistoryList(MyTreeView, AcceptFileDragDrop):
 
     def update(self):
         self.hm.refresh('HistoryList.update()')
+
+    def empty_line(self) -> str:
+        if self.hm.rowCount(QModelIndex()) > 0 or not self.wallet.is_up_to_date():
+            return ""
+        return lore.line(self.config, 'empty_history')
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if text := self.empty_line():
+            painter = QPainter(self.viewport())
+            painter.setPen(self.palette().color(QPalette.ColorRole.PlaceholderText))
+            painter.drawText(self.viewport().rect(), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, text)
 
     def format_date(self, d):
         return str(datetime.date(d.year, d.month, d.day)) if d else _('None')

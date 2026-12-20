@@ -97,7 +97,7 @@ Pane {
             width: listview.width * 4/5
             font.pixelSize: constants.fontSizeXXLarge
             color: constants.mutedForeground
-            text: qsTr('No transactions in this wallet yet')
+            text: qsTr('No transactions in this wallet yet') + (Config.loreEmptyHistory ? '\n\n' + Config.loreEmptyHistory : '')
             wrapMode: Text.Wrap
             horizontalAlignment: Text.AlignHCenter
         }

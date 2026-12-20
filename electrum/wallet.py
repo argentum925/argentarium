@@ -51,6 +51,7 @@ from . import util, keystore, transaction, bitcoin, coinchooser, bip32, descript
 from . import constants
 from . import crandom
 from . import crypto
+from . import lore
 from .i18n import _
 from .bip32 import BIP32Node, convert_bip32_intpath_to_strpath, convert_bip32_strpath_to_intpath
 from .logging import get_logger, Logger
@@ -3951,6 +3952,9 @@ class Abstract_Wallet(ABC, Logger, EventListener):
                 else:
                     message = _('received {}').format(self.config.format_amount_and_units(tx_wallet_delta.delta))
                 message = _("New transaction: {}").format(message)
+                if tx_wallet_delta.delta > 0 and not tx_wallet_delta.is_any_input_ismine:
+                    is_first = len(self.adb.db.list_transactions()) == 1
+                    message = '\n'.join([message, *lore.lines_for_received(self.config, tx_wallet_delta.delta, is_first=is_first)])
                 notifications.append(message)
         return notifications
 

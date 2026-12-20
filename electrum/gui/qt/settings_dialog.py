@@ -350,10 +350,18 @@ class SettingsDialog(QDialog, QtEventListener):
         self.history_rates_cb.stateChanged.connect(on_history_rates)
         ex_combo.currentIndexChanged.connect(on_exchange)
 
+        lore_cb = checkbox_from_configvar(self.config.cv.GUI_SHOW_LORE)
+        lore_cb.setChecked(self.config.GUI_SHOW_LORE)
+
+        def on_show_lore(_x):
+            self.config.GUI_SHOW_LORE = lore_cb.isChecked()
+        lore_cb.stateChanged.connect(on_show_lore)
+
         gui_widgets = []
         gui_widgets.append((lang_label, lang_combo))
         gui_widgets.append((colortheme_label, colortheme_combo))
         gui_widgets.append((block_ex_label, block_ex_hbox_w))
+        gui_widgets.append((lore_cb, None))
         units_widgets = []
         units_widgets.append((unit_label, unit_combo))
         units_widgets.append((nz_label, nz))

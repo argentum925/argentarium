@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import pyqtProperty, pyqtSignal, pyqtSlot, QObject, QRegularExpression
 
-from electrum import constants
+from electrum import constants, lore
 from electrum.i18n import set_language, get_gui_lang_names
 from electrum.logging import get_logger
 from electrum.util import base_unit_name_to_decimal_point, base_units_list
@@ -108,6 +108,20 @@ class QEConfig(AuthMixin, QObject):
             exp += '(\\.[0-9]{0,%d})?' % decimal_point
         exp += '$'
         return QRegularExpression(exp)
+
+    showLoreChanged = pyqtSignal()
+    @pyqtProperty(bool, notify=showLoreChanged)
+    def showLore(self):
+        return self.config.GUI_SHOW_LORE
+
+    @showLore.setter
+    def showLore(self, checked):
+        self.config.GUI_SHOW_LORE = checked
+        self.showLoreChanged.emit()
+
+    @pyqtProperty(str, notify=showLoreChanged)
+    def loreEmptyHistory(self):
+        return lore.line(self.config, 'empty_history')
 
     thousandsSeparatorChanged = pyqtSignal()
     @pyqtProperty(bool, notify=thousandsSeparatorChanged)

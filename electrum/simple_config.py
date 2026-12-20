@@ -820,6 +820,11 @@ Warning: setting this to too low will result in lots of payment failures."""),
         convert_setter=lambda v: None if util.is_hidden_wallet_path(v) else v,  # don't save "hidden wallet" paths
     )
 
+    GUI_SHOW_LORE = ConfigVar(
+        'show_lore', default=True, type_=bool,
+        short_desc=lambda: _('Show silver lore'),
+        long_desc=lambda: _('Short lines about silver in a few quiet places of the wallet.'),
+    )
     GUI_QT_COLOR_THEME = ConfigVar(
         'qt_gui_color_theme', default='default', type_=str,
         short_desc=lambda: _('Color theme'),
