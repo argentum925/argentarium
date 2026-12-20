@@ -515,6 +515,40 @@ class TestCheckpoints(argentumTestCase):
         self.assertEqual(block_id(raws[2016]), hash_header(chain.read_header(2016)))
         self.assertIsNone(chain.read_header(5))
 
+    def test_a_part_of_a_group_is_refused_below_the_list(self):
+        # a stored header is larger than Bitcoin's 80 bytes: a full group must pass, also when it is measured in bytes
+        self.assertGreater(constants.net.HEADER_RECORD_SIZE, 80)
+        raws = [GENESIS_HEADER] + make_chain(constants.net.GENESIS, 1, [V_SHA256D] * 2015)
+        net = type('Short', (constants.argentumMainnet,), {'KNOWN_BLOCK_HASHES': {}, '_cached_checkpoints': [(block_id(raws[2015]), 0)]})
+        net.set_as_network()
+        chain = BlockchainManager.from_config(SimpleConfig({'electrum_path': self.electrum_path})).get_best_chain()
+        group = b"".join(pad_header(raw) for raw in raws)
+        with self.assertRaisesRegex(blockchain.InvalidHeader, "partial chunk"):
+            chain.verify_chunk(0, group[:-net.HEADER_RECORD_SIZE])
+        chain.verify_chunk(0, group)
+
+    def test_a_longer_list_keeps_the_stored_headers(self):
+        # after an update with a longer list, the full groups that fit it stay, and a group that is not full goes
+        raws = [GENESIS_HEADER] + make_chain(constants.net.GENESIS, 1, [V_SHA256D] * (2 * 2016 - 1))
+        config = SimpleConfig({'electrum_path': self.electrum_path})
+
+        def open_with(*list_of_hashes):
+            type('Short', (constants.argentumMainnet,), {
+                'KNOWN_BLOCK_HASHES': {}, '_cached_checkpoints': [(h, 0) for h in list_of_hashes]}).set_as_network()
+            return BlockchainManager.from_config(config).get_best_chain()
+        first, second = block_id(raws[2015]), block_id(raws[4031])
+        chain = open_with(first)
+        self.assertTrue(chain.connect_chunk(0, b"".join(pad_header(raw) for raw in raws[:2016])))
+        with open(chain.path(), "ab") as f:
+            f.write(pad_header(raws[2016]))
+        chain = open_with(first, second)
+        self.assertEqual(4031, chain.height())
+        for height in (0, 5, 2015):
+            self.assertEqual(block_id(raws[height]), hash_header(chain.read_header(height)))
+        self.assertIsNone(chain.read_header(2016))
+        chain = open_with("ab" * 32, second, "cd" * 32)  # control: headers that do not fit the list go
+        self.assertIsNone(chain.read_header(5))
+
 
 class TestHeaders(argentumTestCase):
 
@@ -1433,7 +1467,8 @@ class TestPaymentProof(argentumChainCase):
             async def __aexit__(self, *exc):
                 return False
         chain = self.chain
-        spv.interface = SimpleNamespace(get_merkle_for_transaction=get_merkle_for_transaction)
+        spv.blockchain = chain
+        spv.interface = SimpleNamespace(get_merkle_for_transaction=get_merkle_for_transaction, blockchain=lambda: chain)
         spv.network = SimpleNamespace(bhi_lock=lambda priority: Lock(), blockchain=lambda: chain,
                                       config=SimpleNamespace(NETWORK_SKIPMERKLECHECK=False))
         spv.wallet = SimpleNamespace(add_verified_tx=lambda tx_hash, info: verified.append((tx_hash, info)))

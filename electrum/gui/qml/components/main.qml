@@ -807,7 +807,7 @@ ApplicationWindow
                 app.pluginobjects[name] = obj
         }
         function onUriReceived(uri) {
-            console.log('uri received (main): ' + uri)
+            console.log('uri received (main)')
             app.pendingIntent = uri
         }
     }

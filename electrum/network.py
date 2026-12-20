@@ -39,11 +39,11 @@ from contextlib import nullcontext
 
 import aiorpcx
 from aiorpcx import ignore_after, NetAddress
-from aiohttp import ClientResponse
+from aiohttp import ClientResponse, ClientMiddlewareType
 
 from . import util
 from .util import (
-    log_exceptions, ignore_exceptions, OldTaskGroup, make_aiohttp_session,
+    log_exceptions, ignore_exceptions, OldTaskGroup, make_aiohttp_session, read_http_body,
     NetworkRetryManager, error_text_str_to_safe_str, detect_tor_socks_proxy
 )
 from . import constants
@@ -272,7 +272,7 @@ class ProxySettings:
             and self.user == other.user \
             and self.password == other.password
 
-    def __str__(self):
+    def __str__(self):  # no password
         return f'{self.enabled=} {self.mode=} {self.host=} {self.port=} {self.user=}'
 
 
@@ -850,19 +850,6 @@ class Network(Logger, NetworkRetryManager[ServerAddr]):
 
     async def switch_lagging_interface(self):
         """If auto_connect and lagging, switch interface (only within fork)."""
-        iface = self.interface
-        if iface and iface.tip_header and not self.bhi_lock.locked():  # skip if lock is taken, will get called again
-            # If the main server is at a lower-height-than the forkpoint of a reorg, the reorg turned
-            # the chain object of the main interface into the losing branch. Look up its chain again.
-            #            - O <- P <- Q         iface.blockchain
-            #          /
-            #   .. <- F <- G <- H <- I <- J    check_header(F)
-            #         ^ main server
-            chain = self.bc_mgr.check_header(iface.tip_header)
-            if chain and chain != iface.blockchain():
-                self.logger.info(f"updated chain of main interface. {chain.forkpoint=}, {chain.height()=}")
-                iface._blockchain = chain  # FIXME private field
-                util.trigger_callback('blockchain_updated')
         if self.auto_connect and await self._server_is_lagging():
             # switch to one that has the correct header (not height)
             best_header = self.blockchain().header_at_tip()
@@ -1343,17 +1330,18 @@ class Network(Logger, NetworkRetryManager[ServerAddr]):
             headers=None,
             on_finish=None,
             timeout=None,
+            middlewares: Sequence[ClientMiddlewareType] = (),
     ):
-        async def default_on_finish(resp: ClientResponse):
+        async def default_on_finish(resp: ClientResponse) -> bytes:
             resp.raise_for_status()
-            return await resp.text()
+            return await read_http_body(resp)
         if headers is None:
             headers = {}
         if on_finish is None:
             on_finish = default_on_finish
         network = cls.get_instance()
         proxy = network.proxy if network else None
-        async with make_aiohttp_session(proxy, timeout=timeout) as session:
+        async with make_aiohttp_session(proxy, timeout=timeout, middlewares=middlewares) as session:
             if method == 'get':
                 async with session.get(url, params=params, headers=headers) as resp:
                     return await on_finish(resp)

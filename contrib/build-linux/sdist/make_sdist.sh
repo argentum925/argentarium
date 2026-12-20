@@ -50,7 +50,7 @@ info "preparing electrum-locale."
     python3 setup.py --quiet sdist --format=gztar --dist-dir="$PY_DISTDIR"
 
     VERSION=$("$CONTRIB"/print_electrum_version.py)
-    if ([ "$OMIT_UNCLEAN_FILES" = 1 ]); then  # TODO rename tarballs to lowercase, to conform to PEP 625
+    if ([ "$OMIT_UNCLEAN_FILES" = 1 ]); then
         FINAL_DISTNAME="argentarium-sourceonly-$VERSION.tar.gz"
     else
         FINAL_DISTNAME="argentarium-$VERSION.tar.gz"

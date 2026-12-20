@@ -322,7 +322,14 @@ class BlockchainManager(Logger):
         filename = b.path()
         length = constants.net.HEADER_RECORD_SIZE * len(constants.net.CHECKPOINTS) * CHUNK_SIZE
         if not filename.exists() or filename.stat().st_size < length:
-            with open(filename, 'wb') as f:
+            # keep full chunks if they match the checkpoints. a partial chunk may have a stale tip
+            num_chunks = b.size() // CHUNK_SIZE
+            if num_chunks > 0:
+                header = b.read_header(num_chunks * CHUNK_SIZE - 1)
+                if hash_header(header) != constants.net.CHECKPOINTS[num_chunks - 1][0]:
+                    num_chunks = 0
+            with open(filename, 'r+b' if filename.exists() else 'wb') as f:
+                f.truncate(num_chunks * CHUNK_SIZE * constants.net.HEADER_RECORD_SIZE)
                 if length > 0:
                     f.seek(length - 1)
                     f.write(b'\x00')
@@ -334,16 +341,17 @@ class BlockchainManager(Logger):
         return self.blockchains[constants.net.GENESIS]
 
     def check_header(self, header: dict) -> Optional['Blockchain']:
-        """Returns the most-work Blockchain that contains header, or None.
-        Chains that fork off at greater-height-than the header also contain it, via their parent.
-        Those are never returned: callers fork from the returned chain, or assign it to an interface.
-        """
+        """Returns the most-work Blockchain that contains header, or None."""
         if type(header) is not dict:
             return None
         with self.blockchains_lock:
             chains = list(self.blockchains.values())
         for b in chains:
-            if b.check_header(header) and b.forkpoint <= header['block_height']:
+            if b.forkpoint > header['block_height']:
+                # Chains that fork off at greater-height-than the header also contain it,
+                # via their parent. In that case we want to return the parent instead!
+                continue
+            if b.check_header(header):
                 return b
         return None
 
@@ -538,6 +546,8 @@ class Blockchain(Logger):
         record_size = constants.net.HEADER_RECORD_SIZE
         num = len(data) // record_size
         start_height = index * CHUNK_SIZE
+        if index < len(self.checkpoints) and len(data) != CHUNK_SIZE * record_size:
+            raise InvalidHeader(f"partial chunk in checkpoint region: {start_height=}. num_bytes={len(data)}")
         prev_hash = self.get_hash(start_height - 1)
         argentum = constants.net.DIFFICULTY_RULE != "bitcoin"
         target = None if argentum else self.get_target(index-1)
