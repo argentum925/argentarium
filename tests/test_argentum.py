@@ -27,7 +27,7 @@ from aiorpcx.session import ExcessiveSessionCostError
 import dns.rrset
 import electrum_ecc as ecc
 
-from electrum import argpow, auxpow, bip21, bip32, bitcoin, blockchain, constants, fee_policy, keystore, mnemonic, segwit_addr, util, verifier
+from electrum import argpow, auxpow, bip21, bip32, bitcoin, blockchain, constants, fee_policy, invoices, keystore, mnemonic, segwit_addr, util, verifier, version
 from electrum.base_crash_reporter import BaseCrashReporter
 from electrum.bip39_recovery import account_discovery
 from electrum.bitcoin import COIN
@@ -35,18 +35,19 @@ from electrum.blockchain import Blockchain, BlockchainManager, InvalidHeader, de
     hash_raw_header, pad_header
 from electrum.crypto import sha256d
 from electrum.fee_policy import FeePolicy
-from electrum.interface import _to_basic_header, GracefulDisconnect, Interface, PaddedRSTransport, RequestCorrupted, ServerAddr
+from electrum.interface import _to_basic_header, ChainResolutionMode, GracefulDisconnect, Interface, PaddedRSTransport, RequestCorrupted, ServerAddr
 from electrum.network import Network
 from electrum.simple_config import SimpleConfig
 from electrum.synchronizer import Notifier
 from electrum.transaction import BCDataStream, PartialTransaction, PartialTxOutput, SerializationError, Transaction, TxInput, TxOutpoint, TxOutput, parse_output, script_GetOp
 from electrum.address_synchronizer import AddressSynchronizer, TX_HEIGHT_UNCONFIRMED
 from electrum.contacts import Contacts
+from electrum.payment_identifier import PaymentIdentifier, PaymentIdentifierType
 from electrum.plugin import Plugins
 from electrum.util import TxMinedInfo
 from electrum.wallet import CannotBumpFee, CannotDoubleSpendTx, restore_wallet_from_text
 from electrum.wallet_db import WalletDB
-from electrum.wizard import ServerConnectWizard
+from electrum.wizard import NewWalletWizard, ServerConnectWizard
 
 from . import ElectrumTestCase, test_network, test_wizard
 from .toyserver.toynetwork import ToyNetwork
@@ -178,6 +179,30 @@ class TestNetwork(argentumTestCase):
         with self.assertRaises(bip21.InvalidBitcoinURI):
             bip21.parse_bip21_URI(f"bitcoin:{addr}")
 
+    def test_a_link_is_read_as_a_payment(self):
+        # pasted, opened on the phone, and scanned with the camera of the desktop. Real: PaymentIdentifier, on_new_intent and
+        # read_tx_from_qrcode. Stand-ins: the message of the phone, the camera and the window. Control: a link for Bitcoin.
+        addr = "AGeuPifcou5qeZCTF7vYhpXKGPK83Yaunj"
+        try:
+            from electrum.gui.qml.qeapp import QEAppController
+            from electrum.gui.qt import main_window
+        except ImportError:
+            self.skipTest("needs PyQt6")
+        for scheme, taken in (("argentum", True), ("ARGENTUM", True), ("bitcoin", False)):
+            link = f"{scheme}:{addr}?amount=1.5"
+            opened = [mock.call(link)] if taken else []
+            with self.subTest(scheme=scheme, place="pasted"):
+                self.assertEqual(taken, PaymentIdentifier(None, link).type == PaymentIdentifierType.BIP21)
+            with self.subTest(scheme=scheme, place="phone"):
+                app = mock.Mock(_app_started=True)
+                QEAppController.on_new_intent(app, mock.Mock(getDataString=lambda: link, getScheme=lambda: scheme))
+                self.assertEqual(opened, app.uriReceived.emit.call_args_list)
+            with self.subTest(scheme=scheme, place="camera"):
+                window = mock.Mock()
+                with mock.patch.object(main_window, "scan_qrcode_from_camera", lambda *, callback, **kwargs: callback(True, "", link)):
+                    main_window.ElectrumWindow.read_tx_from_qrcode(window)
+                self.assertEqual(opened, window.handle_payment_identifier.call_args_list)
+
     def test_coin_limit(self):
         def output(value):
             vds = BCDataStream()
@@ -190,6 +215,49 @@ class TestNetwork(argentumTestCase):
         self.assertEqual(47_000_000 * COIN, bip21.parse_bip21_URI(f"argentum:{addr}?amount=47000000")['amount'])
         with self.assertRaises(bip21.InvalidBitcoinURI):
             bip21.parse_bip21_URI(f"argentum:{addr}?amount=47000001")
+        invoices.BaseInvoice._validate_amount(47_000_000 * COIN * 1000)
+        with self.assertRaises(invoices.InvoiceError):
+            invoices.BaseInvoice._validate_amount(47_000_000 * COIN * 1000 + 1)
+
+    def test_typed_amount(self):
+        # the field of the desktop wallet cuts an amount down to all coins there are
+        try:
+            from PyQt6.QtWidgets import QApplication
+            from electrum.gui.qt.amountedit import BTCAmountEdit
+        except ImportError:
+            self.skipTest("needs PyQt6")
+        app = QApplication.instance() or QApplication([])
+        for typed, taken in (("30000000", 30_000_000), ("47000001", 47_000_000)):
+            with self.subTest(typed=typed):
+                field = BTCAmountEdit(lambda: 8)
+                field.setText(typed)
+                field.numbify()
+                self.assertEqual(taken * COIN, field.get_amount())
+
+    async def test_donation_address_of_a_server(self):
+        # Real: Interface.get_donation_address. Stand-in: the session. Control: a link for Bitcoin is not taken.
+        addr = "AGeuPifcou5qeZCTF7vYhpXKGPK83Yaunj"
+        for sent, taken in ((addr, addr), (f"argentum:{addr}", addr), (f"bitcoin:{addr}", "")):
+            async def send_request(method):
+                return sent
+            interface = SimpleNamespace(session=SimpleNamespace(send_request=send_request), logger=logging.getLogger("test"))
+            with self.subTest(sent=sent):
+                self.assertEqual(taken, await Interface.get_donation_address(interface))
+
+    def test_qr_code_of_a_link_on_the_phone(self):
+        # Qt hands the link over decoded; the code must hold it encoded. Real: QEQRImageProvider.requestImage. Stand-in: the
+        # object it is called on, and the QR code, which only records. Control: a text that is no link stays as it is.
+        try:
+            from electrum.gui.qml import qeqr
+        except ImportError:
+            self.skipTest("needs PyQt6")
+        provider = SimpleNamespace(QR_BORDER=2, ERROR_CORRECT_LEVEL=0, _max_size=400, MAX_QR_PIXELSIZE=400)
+        link = "argentum:AGeuPifcou5qeZCTF7vYhpXKGPK83Yaunj?message="
+        for text, coded in ((link + "two words", link + "two%20words"), ("other:two words", "other:two words")):
+            with self.subTest(text=text), mock.patch.object(qeqr.qrcode.main, "QRCode") as code:
+                code.return_value = mock.Mock(border=2, add_data=mock.Mock(side_effect=ValueError))  # stops before drawing
+                qeqr.QEQRImageProvider.requestImage(provider, text, None)
+                code.return_value.add_data.assert_called_once_with(coded)
 
     def test_base_units(self):
         self.assertEqual(['ARG', 'mARG', 'bits', 'sat'], util.base_units_list)
@@ -209,11 +277,13 @@ class TestNoSegwit(argentumTestCase):
                 continue
             with self.subTest(addr=addr):
                 self.assertFalse(bitcoin.is_address(addr, net=net))
+                self.assertFalse(bitcoin.is_taproot_address(addr, net=net))
                 with self.assertRaises(bitcoin.BitcoinException):
                     bitcoin.address_to_script(addr, net=net)
                 # the prefix is right: the same address works once the switch is on
                 on = type('On', (net,), {'SEGWIT_ENABLED': True})
                 self.assertEqual(spk, bitcoin.address_to_script(addr, net=on).hex())
+                self.assertEqual(spk.startswith('5120'), bitcoin.is_taproot_address(addr, net=on))
                 n += 1
         self.assertEqual(49, n)
 
@@ -231,7 +301,7 @@ class TestNoSegwit(argentumTestCase):
         seed = 'wild father tree among universe such mobile favorite target dynamic credit identify'
         self.assertEqual('segwit', mnemonic.calc_seed_type(seed))
         config = SimpleConfig({'electrum_path': self.electrum_path})
-        with self.assertRaises(Exception):
+        with self.assertRaisesRegex(ValueError, "needs SegWit"):  # the refusal itself, not any error on the way
             restore_wallet_from_text(seed, path=None, config=config)
 
     def test_private_keys(self):
@@ -2194,6 +2264,49 @@ class TestDifficultyFromServer(argentumTestCase):
         self.assertEqual(merge_mined, sorted({header['block_height'] for header in self.auxpow_calls}))
         self.assertGreater(len(merge_mined), 0)
 
+    async def test_a_new_block_that_is_merge_mined(self):
+        # a wallet that is in sync gets one new block, with its proof, and takes it from the announcement alone. Without the
+        # proof it would ask for a whole group. Control: test_fresh_wallet_fetches_the_group_first, where groups are asked for.
+        tip = max(i for i, raw in enumerate(self.raws) if raw[1] & 0x01)
+        self.assertGreater(tip, 2016)  # above the checkpoint, so its proof is checked
+        blocks, self.tip = self.server._blocks.blocks, self.FIRST + tip - 1
+        self.server._blocks = RealWindow(blocks, self.tip)
+        await self.connect()
+        self.auxpow_calls.clear()
+        self.tip += 1
+        self.server._blocks = RealWindow(blocks, self.tip)
+        with mock.patch.object(blockchain.Blockchain, "connect_chunk") as group:
+            interface = await self.connect()
+        group.assert_not_called()
+        self.assertEqual(block_id(self.raws[tip]), self.network.bc_mgr.get_best_chain().get_hash(self.tip))
+        self.assertEqual({self.tip}, {header['block_height'] for header in self.auxpow_calls})
+        self.assertEqual(blocks[self.tip].header[80:], interface.tip_header['auxpow_proof'])
+
+    async def test_a_single_header_keeps_its_proof(self):
+        # Real: Interface.get_block_header. Stand-in: the session, which hands over a real header with its proof.
+        height, (header, proof) = next(iter(TestAuxPow.real_proofs().items()))
+
+        async def send_request(method, params, timeout):
+            return (header + proof).hex()
+        interface = test_network.MockInterface(self.config)
+        interface.network.get_network_timeout_seconds = lambda kind: 5
+        interface.session = SimpleNamespace(send_request=send_request)
+        got = await Interface.get_block_header(interface, height, mode=ChainResolutionMode.CATCHUP)
+        self.assertEqual((block_id(header), proof), (hash_header(got), got['auxpow_proof']))
+
+    async def test_protocol_asked_of_the_server(self):
+        # before 1.6 a server sends headers as one string, which cannot be cut where merge-mining proofs are in it
+        asked = []
+        real = ToyServerSession._handle_server_version
+
+        async def handler(session, client_name='', protocol_version=None, *args):
+            asked.append(protocol_version)
+            return await real(session, client_name, protocol_version, *args)
+        with mock.patch.object(ToyServerSession, "_handle_server_version", handler):
+            await self.connect()
+        self.assertEqual([['1.6', '1.6']], asked)
+        self.assertEqual('1.4', version.PROTOCOL_VERSION_MIN)  # control: what Electrum asks for
+
     async def test_group_requested_elsewhere_is_not_taken_as_stored(self):
         # request_chunk_below_max_checkpoint returns at once when that group is already being fetched (by the payment
         # verifier): the interface must see that the group is still missing and stop. No connection is needed for
@@ -2564,7 +2677,8 @@ class TestAuxPow(argentumTestCase):
     def test_made_up_refusals(self):
         # each case breaks one rule of a valid made-up proof; the message is the rule's own (src/auxpow.cpp, validation.cpp)
         header = made_up_header()
-        root_late = lambda data: b"\x15" + bytes(21) + bytes([len(data)]) + data  # the root starts at byte 23
+        def root_at(start):  # where the root starts, without a mining header before it
+            return lambda data: bytes([start - 2]) + bytes(start - 2) + bytes([len(data)]) + data
         cases = [
             ("chain merkle branch too long", dict(chain_branch_len=31)),
             ("merkle branch size does not match", dict(size_override=4)),
@@ -2572,7 +2686,7 @@ class TestAuxPow(argentumTestCase):
             ("wrong index", dict(written_nonce=10)),  # a nonce that the slot was not chosen for
             ("merkle root incorrect", dict(tamper_parent_root=True)),
             ("coinbase has no inputs", dict(inputs=0)),
-            ("must start in the first 20 bytes", dict(with_header=False, script=root_late)),
+            ("must start in the first 20 bytes", dict(with_header=False, script=root_at(21))),
             ("parent block has auxpow version", dict(parent_version=0x20000100)),
             ("proof of work", dict(mine=False)),
             ("missing chain merkle tree size and nonce", dict(script=lambda d: bytes([len(d) - 1]) + d[:-1])),
@@ -2581,6 +2695,10 @@ class TestAuxPow(argentumTestCase):
             with self.subTest(message, **{k: str(v)[:20] for k, v in kwargs.items()}):
                 with self.assertRaisesRegex(auxpow.AuxPowError, message):
                     self.check(header, make_auxpow(header, **kwargs))
+        self.check(header, make_auxpow(header, with_header=False, script=root_at(20)))  # control: the last place allowed
+        no_flag = made_up_header(V_SHA256D)
+        with self.assertRaisesRegex(auxpow.AuxPowError, "flag not set"):
+            self.check(no_flag, make_auxpow(no_flag))
 
     def test_two_roots_smuggled_in(self):
         # src/test/auxpow_tests.cpp: the merged-mining header picks the root; without one, the first root counts
@@ -2642,11 +2760,10 @@ class TestAuxPow(argentumTestCase):
             self.check(header, good[:-1])
         with self.assertRaisesRegex(auxpow.AuxPowError, "ends early"):
             self.check(header, b"")
-        # non-canonical compact size: the input count 1 written in 3 bytes
-        p = auxpow.parse(good)
-        bad = good[:4] + b"\xfd\x01\x00" + good[5:]
-        with self.assertRaisesRegex(auxpow.AuxPowError, "non-canonical"):
-            self.check(header, bad)
+        # non-canonical compact size: the input count 1 written in 3, 5 and 9 bytes
+        for one in (b"\xfd\x01\x00", b"\xfe\x01" + bytes(3), b"\xff\x01" + bytes(7)):
+            with self.subTest(length=len(one)), self.assertRaisesRegex(auxpow.AuxPowError, "non-canonical"):
+                self.check(header, good[:4] + one + good[5:])
         # a size above MAX_SIZE (0x04000000)
         with self.assertRaisesRegex(auxpow.AuxPowError, "too large"):
             auxpow.parse(good[:4] + b"\xfe" + struct.pack("<I", 0x04000001) + good[5:])
@@ -2755,6 +2872,31 @@ class TestWarnings(argentumTestCase):
         self.assertEqual({}, network.argentum_warnings.get())
         self.assertEqual([], (await Commands(config=config, network=network).getinfo())['argentum_warnings'])
 
+    def test_desktop_window_shows_the_warning(self):
+        # in the status line, and once in a dialog. Real: ElectrumWindow.update_status. Stand-ins: the window and its network.
+        try:
+            from PyQt6.QtWidgets import QApplication
+            from electrum.gui.qt import main_window
+        except ImportError:
+            self.skipTest("needs PyQt6")
+        app = QApplication.instance() or QApplication([])
+        window = mock.MagicMock(_argentum_warnings_shown=set())
+        window.network.is_connected.return_value = False
+        window.network.proxy = None
+        window.num_tasks.return_value = 0
+
+        def update(warnings):
+            window.network.argentum_warnings.get.return_value = warnings
+            main_window.ElectrumWindow.update_status(window)
+            return window.balance_label.setText.call_args.args[0], window.show_warning.call_count
+        with mock.patch.object(main_window.QTimer, "singleShot", lambda delay, func: func()):
+            self.assertEqual(("Not connected", 0), update({}))  # control
+            self.assertEqual(("Warning: this wallet cannot follow the chain", 1), update({"library": "cause"}))
+            self.assertEqual("cause", window.show_warning.call_args.args[0])
+            self.assertEqual(1, update({"library": "cause"})[1])  # not again for the same problem
+            self.assertEqual(("Not connected", 1), update({}))
+            self.assertEqual(2, update({"library": "cause"})[1])  # it went and came back
+
     async def test_qml_network_shows_the_warning(self):  # async: the event needs the running loop
         from electrum.argentum_warnings import argentumWarnings
         from electrum.gui.qml.qeconfig import QEConfig
@@ -2830,6 +2972,43 @@ class TestOutsideServices(argentumTestCase):
                     self.assertIn('haveseed', keys)
                     self.assertEqual(offered, 'hardware' in keys)
 
+    def test_wizard_takes_no_two_factor_seed(self):
+        # two-factor wallets need a service that knows only Bitcoin
+        seed = {'wallet_type': 'standard', 'seed_type': '2fa'}
+        for net, taken in ((constants.argentumMainnet, False), (constants.BitcoinMainnet, True)):  # Bitcoin: control
+            net.set_as_network()
+            with self.subTest(net=net.NET_NAME):
+                wizard = NewWalletWizard(test_wizard.DaemonMock(SimpleConfig({'electrum_path': self.electrum_path})), mock.Mock())
+                self.assertEqual(taken, wizard.wants_2fa(seed))
+
+    def test_desktop_wizard_offers_no_segwit(self):
+        # until SegWit is active, anyone can spend the coins of a SegWit address. Real: the pages.
+        # Stand-ins: the wizard they are in, and the check of the derivation path.
+        try:
+            from PyQt6.QtWidgets import QApplication
+            from electrum.gui.qt.wizard import wallet as pages
+        except ImportError:
+            self.skipTest("needs PyQt6")
+        app = QApplication.instance() or QApplication([])
+        wizard = SimpleNamespace(config=SimpleConfig({'electrum_path': self.electrum_path}))
+        for net, segwit in ((constants.argentumMainnet, False), (constants.BitcoinMainnet, True)):  # Bitcoin: control
+            net.set_as_network()
+            with self.subTest(net=net.NET_NAME), \
+                    mock.patch.object(pages, "wallet_types", ['standard', '2fa', 'multisig', 'imported']), \
+                    mock.patch.object(pages.WCScriptAndDerivation, "validate", lambda page: None), \
+                    mock.patch.object(pages, "ChoiceWidget", side_effect=pages.ChoiceWidget) as widget:
+                self.assertEqual('segwit' if segwit else 'standard', pages.WCCreateSeed(None, wizard).seed_type)
+                pages.WCWalletType(None, None)
+                self.assertEqual(segwit, '2fa' in [choice.key for choice in widget.call_args.kwargs['choices']])
+                for wallet_type in ('standard', 'multisig'):
+                    page = pages.WCScriptAndDerivation(None, wizard)
+                    page.wizard_data = {'wallet_type': wallet_type, 'keystore_type': 'haveseed', 'seed_variant': 'electrum', 'seed_extend': False}
+                    page.on_ready()
+                    kinds = [choice.key for choice in widget.call_args.kwargs['choices']]
+                    self.assertEqual(3 if segwit else 1, len(kinds))
+                    self.assertIn('standard', kinds)
+                    self.assertEqual(segwit, widget.call_args.kwargs['default_key'] != 'standard')
+
     def test_plugins(self):
         config = SimpleConfig({'electrum_path': self.electrum_path})
         plugins = Plugins(config, 'qt')
@@ -2864,6 +3043,7 @@ class TestLeftoversOfBitcoin(argentumTestCase):
                 daemon = mock.Mock()
                 daemon.fx.config = config
                 daemon.fx.is_enabled = lambda: FxThread.is_enabled(daemon.fx)
+                self.assertFalse(daemon.fx.is_enabled())
                 with self.assertRaises(UserFacingException) as e:
                     await Commands(config=config, daemon=daemon, network=mock.Mock()).convert_currency(from_ccy="EUR")
                 self.assertIn(want, str(e.exception))
