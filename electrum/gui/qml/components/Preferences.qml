@@ -379,17 +379,20 @@ Pane {
                     }
 
                     PrefsHeading {
+                        visible: Network.isLightningEnabled
                         Layout.columnSpan: 2
                         text: qsTr('Lightning')
                     }
 
                     Label {
+                        visible: Network.isLightningEnabled
                         Layout.fillWidth: true
                         text: Config.shortDescFor('LIGHTNING_PAYMENT_FEE_MAX_MILLIONTHS')
                         wrapMode: Text.Wrap
                     }
 
                     Label {
+                        visible: Network.isLightningEnabled
                         Layout.fillWidth: true
                         text: qsTr('<b>%1%</b> of payment').arg(maxfeeslider._fees[maxfeeslider.value]/10000)
                         textFormat: Text.RichText
@@ -398,6 +401,7 @@ Pane {
 
                     Slider {
                         id: maxfeeslider
+                        visible: Network.isLightningEnabled
                         Layout.columnSpan: 2
                         Layout.fillWidth: true
                         Layout.leftMargin: constants.paddingXLarge
@@ -421,6 +425,7 @@ Pane {
                     }
 
                     RowLayout {
+                        visible: Network.isLightningEnabled
                         Layout.columnSpan: 2
                         Layout.fillWidth: true
                         spacing: 0
@@ -456,6 +461,7 @@ Pane {
                     }
 
                     RowLayout {
+                        visible: Network.isLightningEnabled
                         Layout.columnSpan: 2
                         Layout.fillWidth: true
                         spacing: 0

@@ -188,7 +188,7 @@ class QEConfig(AuthMixin, QObject):
     useGossipChanged = pyqtSignal()
     @pyqtProperty(bool, notify=useGossipChanged)
     def useGossip(self):
-        return self.config.LIGHTNING_USE_GOSSIP
+        return self.config.LIGHTNING_USE_GOSSIP and constants.net.LIGHTNING_ENABLED
 
     @useGossip.setter
     def useGossip(self, gossip):

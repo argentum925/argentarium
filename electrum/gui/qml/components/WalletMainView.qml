@@ -165,6 +165,8 @@ Item {
             }
         }
         MenuItem {
+            visible: Network.isLightningEnabled
+            height: visible ? implicitHeight : 0
             icon.color: action.enabled ? 'transparent' : Material.iconDisabledColor
             icon.source: '../../icons/lightning.png'
             action: Action {

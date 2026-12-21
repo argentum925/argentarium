@@ -35,6 +35,7 @@ from electrum.bitcoin import COIN
 from electrum.blockchain import Blockchain, BlockchainManager, InvalidHeader, deserialize_header, hash_header, \
     hash_raw_header, pad_header
 from electrum.crypto import sha256d
+from electrum.commands import Commands
 from electrum.fee_policy import FeePolicy
 from electrum.interface import _to_basic_header, ChainResolutionMode, GracefulDisconnect, Interface, PaddedRSTransport, RequestCorrupted, ServerAddr
 from electrum.network import Network
@@ -46,7 +47,7 @@ from electrum.contacts import Contacts
 from electrum.payment_identifier import PaymentIdentifier, PaymentIdentifierType
 from electrum.plugin import Plugins
 from electrum.util import TxMinedInfo
-from electrum.wallet import CannotBumpFee, CannotDoubleSpendTx, restore_wallet_from_text
+from electrum.wallet import CannotBumpFee, CannotDoubleSpendTx, restore_wallet_from_text, Wallet
 from electrum.wallet_db import WalletDB
 from electrum.wizard import NewWalletWizard, ServerConnectWizard
 
@@ -440,7 +441,6 @@ class TestFees(argentumTestCase):
             wallet = restore_wallet_from_text(seed, path=None, config=config, gap_limit=2)['wallet']
             addr = wallet.get_receiving_addresses()[0]
             self.assertTrue(addr.startswith("A"))
-            self.assertFalse(wallet.can_have_lightning())
             funding = Transaction(
                 "01000000" "01" + "22" * 32 + "00000000" "00" "ffffffff"
                 "01" + coins.to_bytes(8, 'little').hex() + "19" + bitcoin.address_to_script(addr).hex() + "00000000")
@@ -3149,7 +3149,7 @@ class TestLeftoversOfBitcoin(argentumTestCase):
         self.assertEqual(0, r.returncode, r.stderr)
         shown = [ast.literal_eval(line) for line in r.stdout.splitlines()]
         argentum, bitcoin = shown[:3], shown[3:]
-        self.assertEqual([["Appearance", "Units", "Lightning", "Misc"],
+        self.assertEqual([["Appearance", "Units", "Misc"],
                           ["Show Filter"],
                           ["Filter by Date", "&Plot", "&Export"]], argentum)
         self.assertEqual([["Appearance", "Units", "Fiat", "Lightning", "Misc"],
@@ -3183,6 +3183,246 @@ class TestLeftoversOfBitcoin(argentumTestCase):
                 request.get_address.return_value = None
                 request.get_amount_sat.return_value = 1000
                 self.assertEqual(f"{scheme}:?lightning=lnxyz", Request.get_bip21_URI(request, lightning_invoice="lnxyz"))
+
+
+class TestNoLightning(argentumTestCase):
+    """Lightning is off on argentum for good. SegWit does not bring it back: here SegWit is on in every network. Control: the
+    same network with Lightning on."""
+    OFF = type('SegwitOn', (constants.argentumMainnet,), {'SEGWIT_ENABLED': True})
+    ON = type('LightningOn', (OFF,), {'LIGHTNING_ENABLED': True})
+    SEED = "bitter grass shiver impose acquire brush forget axis eager alone wine silver"
+    ADDRESS = "AGeuPifcou5qeZCTF7vYhpXKGPK83Yaunj"
+
+    def setUp(self):
+        super().setUp()
+        self.config = SimpleConfig({'electrum_path': self.electrum_path})
+
+    def test_every_network(self):
+        for net in (constants.argentumMainnet, constants.argentumTestnet, constants.argentumRegtest):
+            self.assertIs(False, net.LIGHTNING_ENABLED, msg=net.NET_NAME)
+        self.assertIs(True, constants.BitcoinMainnet.LIGHTNING_ENABLED)  # control
+
+    async def test_wallet(self):
+        texts = {}
+        for net, has in ((self.OFF, False), (self.ON, True)):
+            net.set_as_network()
+            wallet = restore_wallet_from_text(self.SEED, path=None, config=self.config, gap_limit=2)['wallet']
+            self.assertEqual('p2wpkh', wallet.txin_type)
+            with self.subTest(lightning=has):
+                self.assertEqual((has, has), (wallet.has_lightning(), wallet.can_have_lightning()))
+                self.assertEqual(has, wallet.db.get('lightning_xprv') is not None)
+                if not has:
+                    with self.assertRaisesRegex(util.UserFacingException, "There is no Lightning on argentum"):
+                        await Commands(config=self.config).list_channels(wallet=wallet)
+            texts[has] = wallet.db.dump()
+        # a wallet file that holds a Lightning key: it stays asleep
+        for net, has in ((self.ON, True), (self.OFF, False)):
+            net.set_as_network()
+            with self.subTest("file with a key", lightning=has):
+                wallet = Wallet(WalletDB(texts[True], storage=None, upgrade=False), config=self.config)
+                self.assertEqual(has, wallet.has_lightning())
+
+    def test_service(self):
+        # it would look for other Lightning nodes. Real: Network.start_gossip. Stand-ins: the network object and the service.
+        self.config.LIGHTNING_USE_GOSSIP = True  # a user can set this in the console
+        for net, starts in ((self.OFF, False), (self.ON, True)):
+            net.set_as_network()
+            network = SimpleNamespace(config=self.config, lngossip=None)
+            with self.subTest(lightning=starts), mock.patch("electrum.channel_db.ChannelDB"), \
+                    mock.patch("electrum.lnrouter.LNPathFinder"), mock.patch("electrum.lnworker.LNGossip") as service:
+                Network.start_gossip(network)
+                self.assertEqual(starts, service.called)
+
+    LNURL = "LNURL1DP68GURN8GHJ7UM9WFMXJCM99E5K7TELWY7NXENRXVMRGDTZXSENJCM98PJNWXQ96S9"
+
+    def test_payment_texts(self):
+        for text in ("lightning:" + self.ADDRESS, self.LNURL, "lightning:" + self.LNURL, "lnurlp://example.com/pay", "lnurlw://example.com/x"):
+            with self.subTest(text=text[:20]):
+                self.OFF.set_as_network()
+                payment = PaymentIdentifier(None, text)
+                self.assertEqual((False, False), (payment.is_valid(), payment.need_resolve()))
+                self.assertIn("there is no Lightning on argentum", payment.error)
+        for text in (self.LNURL, "lnurlp://example.com/pay"):  # control: here the wallet would ask that server
+            self.ON.set_as_network()
+            self.assertTrue(PaymentIdentifier(None, text).need_resolve())
+
+    def test_link_with_a_lightning_part(self):
+        # the address in it is used. Stand-ins: the link as read, and its Lightning part.
+        for net, lightning in ((self.OFF, False), (self.ON, True)):
+            net.set_as_network()
+            for address in (self.ADDRESS, None):
+                link = {'lightning': 'lnxyz', **({'address': address} if address else {})}
+                with self.subTest(lightning=lightning, address=address), \
+                        mock.patch("electrum.payment_identifier.parse_bip21_URI", lambda text: link), \
+                        mock.patch("electrum.invoices.Invoice.from_bech32") as invoice:
+                    payment = PaymentIdentifier(None, "argentum:x")
+                    self.assertEqual(lightning, invoice.called)
+                    self.assertEqual(lightning, payment.is_lightning())
+                    self.assertEqual(lightning or address is not None, payment.is_valid())
+
+    async def test_name_at_a_domain(self):
+        # Electrum asks the web server of the domain for a Lightning address first. Here only openalias is asked.
+        for net, asked in ((self.OFF, False), (self.ON, True)):
+            net.set_as_network()
+            payment = PaymentIdentifier(None, "donate@example.com")
+            self.assertTrue(payment.need_resolve())
+            with self.subTest(lightning=asked), \
+                    mock.patch("electrum.payment_identifier.try_resolve_lnurlpay", mock.AsyncMock(return_value=None)) as web, \
+                    mock.patch.object(payment, "resolve_openalias", mock.AsyncMock(return_value={'address': self.ADDRESS, 'name': 'x'})):
+                await payment._do_resolve()
+                self.assertEqual(asked, web.called)
+                self.assertEqual(PaymentIdentifierType.OPENALIAS, payment.type)
+
+    def test_links_that_open_the_wallet(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+        def found(pattern, *path):
+            with open(os.path.join(root, *path), encoding="utf-8") as f:
+                return re.findall(pattern, f.read())
+        self.assertEqual(["argentum"], found(r"x-scheme-handler/(\w+)", "argentarium.desktop"))
+        self.assertEqual(["argentum"], found(r'android:scheme="(\w+)"', "contrib", "android", "bitcoin_intent.xml"))
+        self.assertEqual(["'argentum', "], found(r"'CFBundleURLSchemes': \[(.*)\]", "contrib", "osx", "pyinstaller.spec"))
+        # the installer for Windows must not delete the links of another wallet either
+        self.assertEqual({"argentum"}, set(found(r'"Software\\Classes\\(\w+)', "contrib", "build-wine", "electrum.nsi")))
+
+    def test_desktop_window(self):
+        # the real window with a new wallet, offline, in a process of its own: every text that names Lightning
+        code = """if 1:
+            import os, re, sys, threading
+            try:
+                from PyQt6.QtWidgets import QAbstractButton, QDialog, QLabel, QWidget
+                from electrum.gui.qt import ElectrumGui
+            except ImportError as e:
+                sys.exit(f"no desktop gui: {e!r}")
+            from unittest import mock
+            from electrum import constants, mnemonic, util
+            from electrum.daemon import Daemon
+            from electrum.plugin import Plugins
+            from electrum.simple_config import SimpleConfig
+            from electrum.wallet import restore_wallet_from_text
+            sys.excepthook = lambda *args: (sys.__excepthook__(*args), sys.stderr.flush(), os._exit(1))
+            threading.Timer(50, os._exit, (2,)).start()  # a question box would wait for an answer
+            if sys.argv[2] == "on":
+                type("On", (constants.net,), {"LIGHTNING_ENABLED": True}).set_as_network()
+            util.create_and_start_event_loop()
+            config = SimpleConfig({"electrum_path": sys.argv[1], "offline": True, "cmd": "gui"})
+            config.GUI_QT_SHOW_TAB_CHANNELS = True  # a user can have switched it on
+            gui = ElectrumGui(config=config, daemon=Daemon(config, listen_jsonrpc=False), plugins=Plugins(config, "qt"))
+            seed = mnemonic.Mnemonic("en").make_seed(seed_type="standard")
+            path = os.path.join(sys.argv[1], "wallet")
+            window = gui._create_window_for_wallet(restore_wallet_from_text(seed, path=path, config=config, gap_limit=2)["wallet"])
+            from electrum.gui.qt.wallet_info_dialog import WalletInfoDialog
+            pages = [window.send_tab, WalletInfoDialog(window, window=window)]
+            with mock.patch.object(QDialog, "exec", lambda dialog: pages.append(dialog)):
+                window.new_contact_dialog()
+            texts = [window.tabs.tabText(i) for i in range(window.tabs.count())] + [a.text() for a in window.view_menu.actions()]
+            print(sum("Channels" in text for text in texts))
+            for page in pages:
+                shown = [w for w in page.findChildren(QWidget) if w.isVisibleTo(page) and isinstance(w, (QLabel, QAbstractButton))]
+                print(sum(bool(re.search("lightning|channel", w.text() + w.toolTip() + getattr(w, "help_text", ""), re.I)) for w in shown))
+            sys.stdout.flush()
+            os._exit(0)
+        """
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for switch in ("off", "on"):  # on: control
+            folder = os.path.join(self.unittest_base_path, switch)
+            os.mkdir(folder)
+            r = subprocess.run([sys.executable, "-B", "-c", code, folder, switch], cwd=root, capture_output=True, text=True, timeout=60,
+                               env=dict(os.environ, QT_QPA_PLATFORM="offscreen"))
+            if "no desktop gui" in r.stderr:
+                self.skipTest(r.stderr)
+            self.assertEqual(0, r.returncode, r.stderr[-2000:])
+            found = [int(line) for line in r.stdout.splitlines() if line.isdigit()]
+            with self.subTest(lightning=switch):  # tab and View menu, send, wallet information, new contact
+                self.assertEqual(2 if switch == "on" else 0, found[0])
+                self.assertEqual([switch == "on"] * 3, [n > 0 for n in found[1:]])
+
+    def test_phone_pages(self):
+        # the real phone app in a process of its own, with a new wallet and a network that is never started
+        code = """if 1:
+            import os, re, sys, threading, time
+            try:
+                from PyQt6.QtCore import QTimer
+                from PyQt6.QtQml import QQmlExpression, qmlContext
+                from electrum.gui.qml import ElectrumGui
+            except ImportError as e:
+                sys.exit(f"no phone gui: {e!r}")
+            from electrum import constants, mnemonic, util
+            from electrum.daemon import Daemon
+            from electrum.plugin import Plugins
+            from electrum.simple_config import SimpleConfig
+            from electrum.wallet import restore_wallet_from_text
+            sys.excepthook = lambda *args: (sys.__excepthook__(*args), sys.stderr.flush(), os._exit(1))
+            threading.Timer(50, os._exit, (2,)).start()
+            if sys.argv[2] == "on":
+                type("On", (constants.net,), {"LIGHTNING_ENABLED": True, "SEGWIT_ENABLED": True}).set_as_network()
+            util.create_and_start_event_loop()
+            config = SimpleConfig({"electrum_path": sys.argv[1], "cmd": "gui", "gui": "qml", "server": "127.0.0.1:1:t", "oneserver": True, "auto_connect": False})
+            seed = mnemonic.Mnemonic("en").make_seed(seed_type="segwit" if constants.net.SEGWIT_ENABLED else "standard")
+            config.CURRENT_WALLET = os.path.join(sys.argv[1], "wallet")
+            config.TERMS_OF_USE_ACCEPTED = 1000
+            restore_wallet_from_text(seed, path=config.CURRENT_WALLET, config=config, gap_limit=2)["wallet"].save_db()
+            gui = ElectrumGui(config, Daemon(config, listen_jsonrpc=False, start_network=False), Plugins(config, "qml"))
+
+            def js(code):
+                root = gui.app.engine.rootObjects()[0]
+                expression = QQmlExpression(qmlContext(root), root, code)
+                value = expression.evaluate()
+                if expression.hasError():
+                    raise Exception(expression.error().toString())
+                return value[0] if isinstance(value, tuple) else value
+
+            def texts(item):
+                if not item.isVisible():
+                    return []
+                text = item.property("text")
+                found = [text] if isinstance(text, str) and re.search("lightning|channel|trampoline|onchain", text, re.I) else []
+                return sum((texts(child) for child in item.childItems()), found)
+
+            def look():
+                while not js("Daemon.currentWallet ? true : false"):
+                    gui.app.processEvents()
+                    time.sleep(0.01)
+                overlay = gui.app.engine.rootObjects()[0].contentItem()  # with the dialogs
+                for show in ("0", *(f"stack.push(Qt.resolvedUrl('{page}.qml'), {{}}, 0)" for page in (
+                        "Preferences", "NetworkOverview", "WalletDetails", "BalanceDetails")),
+                        "stack.push(Qt.resolvedUrl('About.qml'), {}, 0); "  # below the dialog: a page without Lightning
+                        "Qt.createComponent('ReceiveDetailsDialog.qml').createObject(app).open()"):
+                    js(show)
+                    end = time.monotonic() + 0.5
+                    while time.monotonic() < end:
+                        gui.app.processEvents()
+                    print("found", len(texts(overlay)), sorted(set(texts(overlay))))
+                sys.stdout.flush()
+                os._exit(0)
+            QTimer.singleShot(0, look)
+            gui.app.exec()
+        """
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for switch in ("off", "on"):  # on: control
+            folder = os.path.join(self.unittest_base_path, switch)
+            os.mkdir(folder)
+            r = subprocess.run([sys.executable, "-B", "-c", code, folder, switch], cwd=root, capture_output=True, text=True, timeout=60,
+                               env=dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software"))
+            if "no phone gui" in r.stderr:
+                self.skipTest(r.stderr)
+            self.assertEqual(0, r.returncode, r.stderr[-2000:])
+            found = [int(n) for n in re.findall(r"^found (\d+)", r.stdout, re.M)]
+            with self.subTest(lightning=switch):  # main page, settings, network, wallet, balance, new request
+                self.assertEqual([switch == "on"] * 6, [n > 0 for n in found], r.stdout)
+
+    def test_link_opened_on_the_phone(self):
+        try:
+            from electrum.gui.qml.qeapp import QEAppController
+        except ImportError:
+            self.skipTest("needs PyQt6")
+        for net, taken in ((self.OFF, False), (self.ON, True)):
+            net.set_as_network()
+            for scheme in ("lightning", "lnurlp", "lnurlw"):
+                with self.subTest(lightning=taken, scheme=scheme):
+                    app = mock.Mock(_app_started=True)
+                    QEAppController.on_new_intent(app, mock.Mock(getDataString=lambda: "x", getScheme=lambda: scheme))
+                    self.assertEqual(taken, app.uriReceived.emit.called)
 
 
 class TestLore(argentumTestCase):

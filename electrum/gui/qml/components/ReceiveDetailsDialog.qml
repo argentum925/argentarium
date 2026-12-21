@@ -101,13 +101,14 @@ ElDialog {
             FlatButton {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
-                text: qsTr('Onchain')
+                text: Network.isLightningEnabled ? qsTr('Onchain') : qsTr('Request')
                 icon.source: '../../icons/bitcoin.png'
                 onClicked: { dialog.isLightning = false; doAccept() }
             }
             FlatButton {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
+                visible: Network.isLightningEnabled
                 enabled: Daemon.currentWallet.isLightning && (Daemon.currentWallet.lightningCanReceive.satsInt
                             > amountBtc.textAsSats.satsInt || Daemon.currentWallet.canGetZeroconfChannel)
                 text: qsTr('Lightning')

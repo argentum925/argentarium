@@ -9,6 +9,7 @@ from PyQt6.QtCore import Qt, QSize
 from PyQt6.QtWidgets import (QLabel, QVBoxLayout, QGridLayout, QTextEdit,
                              QHBoxLayout, QPushButton, QWidget, QSizePolicy, QFrame)
 
+from electrum import constants
 from electrum.i18n import _
 from electrum.util import InvoiceError, ChoiceItem
 from electrum.invoices import pr_expiration_values
@@ -198,8 +199,7 @@ class ReceiveTab(QWidget, MessageBoxMixin, Logger):
             _('For on-chain requests, the address gets reserved until expiration. After that, it might get reused.'), ' ',
             _('The argentum address never expires and will always be part of this wallet.'), ' ',
             _('You can reuse an argentum address any number of times but it is not good for your privacy.'),
-            '\n\n',
-            _('For Lightning requests, payments will not be accepted after the expiration.'),
+            *(('\n\n', _('For Lightning requests, payments will not be accepted after the expiration.')) if constants.net.LIGHTNING_ENABLED else ()),
         ])
         expiry = self.config.WALLET_PAYREQ_EXPIRY_SECONDS
         choices = [ChoiceItem(key=exptime, label=label)

@@ -202,7 +202,8 @@ def command(s):
                 except InvalidPassword as e:
                     raise UserFacingException(str(e)) from None
             if cmd.requires_lightning and (not wallet or not wallet.has_lightning()):
-                raise UserFacingException('Lightning not enabled in this wallet')
+                raise UserFacingException('Lightning not enabled in this wallet' if constants.net.LIGHTNING_ENABLED
+                                          else f'There is no Lightning on {constants.net.NET_NAME}')
             return await func(*args, **kwargs)
         return func_wrapper
     return decorator

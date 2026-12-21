@@ -140,7 +140,7 @@ app = BUNDLE(
         'CFBundleURLTypes':
             [{
                 'CFBundleURLName': 'argentum',
-                'CFBundleURLSchemes': ['argentum', 'lightning', 'lnurlp', 'lnurlw', ],
+                'CFBundleURLSchemes': ['argentum', ],
             }],
         'LSMinimumSystemVersion': '12',
         'NSCameraUsageDescription': 'Electrum would like to access the camera to scan for QR codes',

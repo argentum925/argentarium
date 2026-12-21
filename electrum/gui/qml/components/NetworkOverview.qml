@@ -208,11 +208,13 @@ Pane {
                 }
 
                 Heading {
+                    visible: Network.isLightningEnabled
                     Layout.columnSpan: 2
                     text: qsTr('Lightning')
                 }
 
                 Label {
+                    visible: Network.isLightningEnabled
                     text: (Config.useGossip ? qsTr('Gossip') : qsTr('Trampoline')) + ':'
                     color: Material.accentColor
                 }
@@ -230,7 +232,7 @@ Pane {
                 }
                 Label {
                     text: qsTr('enabled');
-                    visible: !Config.useGossip
+                    visible: Network.isLightningEnabled && !Config.useGossip
                 }
 
                 Label {

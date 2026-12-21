@@ -4,7 +4,4 @@
   <category android:name="android.intent.category.DEFAULT" />
   <category android:name="android.intent.category.BROWSABLE" />
   <data android:scheme="argentum" />
-  <data android:scheme="lightning" />
-  <data android:scheme="lnurlw" />
-  <data android:scheme="lnurlp" />
 </intent-filter>

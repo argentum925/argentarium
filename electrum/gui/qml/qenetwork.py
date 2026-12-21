@@ -288,6 +288,10 @@ class QENetwork(QObject, QtEventListener):
     def isSegwitEnabled(self):
         return constants.net.SEGWIT_ENABLED
 
+    @pyqtProperty(bool, constant=True)
+    def isLightningEnabled(self):
+        return constants.net.LIGHTNING_ENABLED
+
     @pyqtProperty(str, notify=dataChanged)
     def networkName(self):
         return re.sub('^(bitcoin|argentum)', '', constants.net.__name__, flags=re.IGNORECASE)

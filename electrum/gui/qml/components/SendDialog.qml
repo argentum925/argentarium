@@ -102,7 +102,9 @@ ElDialog {
 
             hint: Daemon.currentWallet.isLightning
                 ? qsTr('Scan an Invoice, an Address, an LNURL, a PSBT or a Channel Backup')
-                : qsTr('Scan an Invoice, an Address, an LNURL or a PSBT')
+                : Network.isLightningEnabled
+                    ? qsTr('Scan an Invoice, an Address, an LNURL or a PSBT')
+                    : qsTr('Scan an Address or a PSBT')
 
             onFoundText: (data) => {
                 root.dispatch(data)

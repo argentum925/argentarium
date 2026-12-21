@@ -278,8 +278,7 @@ class QEAppController(BaseCrashReporter, QObject):
         scheme = str(intent.getScheme()).lower()
         self.logger.debug(f'received intent: {scheme=}')  # might contain lnurl-w
         if scheme == constants.net.BIP21_URI_SCHEME \
-                or scheme == LIGHTNING_URI_SCHEME \
-                or scheme in SUPPORTED_LNURL_SCHEMES:
+                or constants.net.LIGHTNING_ENABLED and scheme in (LIGHTNING_URI_SCHEME, *SUPPORTED_LNURL_SCHEMES):
             self.uriReceived.emit(data)
 
     def startup_finished(self):

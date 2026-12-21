@@ -56,8 +56,10 @@ ElDialog {
                 Layout.fillWidth: true
                 Layout.bottomMargin: constants.paddingLarge
                 compact: true
-                text: qsTr('Nostr relays are used to send and receive submarine swap offers.') +
-                    ' ' + qsTr('For multisig wallets, nostr is also used to relay transactions to your co-signers.') +
+                text: (Network.isLightningEnabled
+                        ? qsTr('Nostr relays are used to send and receive submarine swap offers.') +
+                            ' ' + qsTr('For multisig wallets, nostr is also used to relay transactions to your co-signers.')
+                        : qsTr('For multisig wallets, nostr is used to relay transactions to your co-signers.')) +
                     ' ' + qsTr('Connections to nostr are only made when required, and ephemerally.')
                 backgroundColor: constants.darkerDialogBackground
             }

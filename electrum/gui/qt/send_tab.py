@@ -10,6 +10,7 @@ from PyQt6.QtCore import pyqtSignal, QPoint, Qt
 from PyQt6.QtWidgets import (QLabel, QVBoxLayout, QGridLayout, QHBoxLayout,
                              QWidget, QToolTip, QPushButton, QApplication, QSlider)
 
+from electrum import constants
 from electrum.i18n import _
 from electrum.logging import Logger
 from electrum.bitcoin import DummyAddress
@@ -74,7 +75,7 @@ class SendTab(QWidget, MessageBoxMixin, Logger):
                + "\n\n"
                + _("This field can contain:") + "\n"
                + _("- an argentum address or BIP21 URI") + "\n"
-               + _("- a Lightning invoice") + "\n"
+               + (_("- a Lightning invoice") + "\n" if constants.net.LIGHTNING_ENABLED else "")
                + _("- a label from your list of contacts") + "\n"
                + _("- an openalias") + "\n"
                + _("- an arbitrary on-chain script, e.g.:") + " script(OP_RETURN deadbeef)" + "\n"

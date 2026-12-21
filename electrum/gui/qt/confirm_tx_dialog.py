@@ -33,6 +33,7 @@ from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import (QHBoxLayout, QVBoxLayout, QLabel, QGridLayout, QPushButton, QToolButton,
                              QComboBox, QTabWidget, QWidget, QStackedWidget)
 
+from electrum import constants
 from electrum.i18n import _
 from electrum.util import (UserCancelled, quantize_feerate, profiler, NotEnoughFunds, NoDynamicFeeEstimates,
                            UserFacingException)
@@ -517,7 +518,7 @@ class TxEditor(WindowModalDialog, SubmarineSwapMixin, Logger):
 
         can_have_lightning = self.wallet.can_have_lightning()
         ln_config_items = []
-        if self.context == TxEditorContext.PAYMENT:
+        if self.context == TxEditorContext.PAYMENT and constants.net.LIGHTNING_ENABLED:
             ln_config_items.append(self.pref_menu.addConfig(
                 self.config.cv.WALLET_SEND_CHANGE_TO_LIGHTNING,
                 callback=lambda: (self.prepare_swap_transport(), self.trigger_update()),  # type: ignore

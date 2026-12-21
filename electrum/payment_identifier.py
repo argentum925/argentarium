@@ -63,6 +63,13 @@ def maybe_extract_url_from_lud_17_uri(data: str) -> Optional[str]:
     return urllib.parse.urlunsplit(parsed._replace(scheme=url_scheme))
 
 
+def is_for_lightning_only(data: str) -> bool:
+    """argentum: an invoice, an LNURL in any form, or a link that starts with lightning:"""
+    return (data.strip().lower().startswith(LIGHTNING_URI_SCHEME + ':')
+            or maybe_extract_bech32_lightning_payment_identifier(data) is not None
+            or maybe_extract_url_from_lud_17_uri(data) is not None)
+
+
 RE_ALIAS = r'(.*?)\s*\<([0-9A-Za-z]{1,})\>'
 RE_EMAIL = r'\b[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)+[A-Za-z]{2,7}\b'
 RE_DOMAIN = r'\b([A-Za-z0-9-]+\.)+[A-Za-z]{2,7}\b'
@@ -249,6 +256,9 @@ class PaymentIdentifier(Logger):
                 self.set_state(PaymentIdentifierState.INVALID)
             else:
                 self.set_state(PaymentIdentifierState.AVAILABLE)
+        elif not constants.net.LIGHTNING_ENABLED and is_for_lightning_only(text):
+            self.error = _("This is a Lightning payment, and there is no Lightning on {}.").format(constants.net.NET_NAME)
+            self.set_state(PaymentIdentifierState.INVALID)
         elif invoice_or_lnurl := maybe_extract_bech32_lightning_payment_identifier(text):
             if invoice_or_lnurl.startswith('lnurl'):
                 self._type = PaymentIdentifierType.LNURL
@@ -283,7 +293,7 @@ class PaymentIdentifier(Logger):
             self.bip21 = out
             self._type = PaymentIdentifierType.BIP21
             # check optional lightning in bip21, set self.bolt11 if valid
-            bolt11 = out.get('lightning')
+            bolt11 = out.get('lightning') if constants.net.LIGHTNING_ENABLED else None  # else: only the address counts
             if bolt11:
                 try:
                     self.bolt11 = Invoice.from_bech32(bolt11)
@@ -345,7 +355,7 @@ class PaymentIdentifier(Logger):
                 # prefers lnurl over openalias if both are available
                 # FIXME resolving openalias disregards the network proxy and leaks our IP to
                 #       the DNS server. (see dnssec.query)
-                lnurl = lightning_address_to_url(self.emaillike) if self.emaillike else None
+                lnurl = lightning_address_to_url(self.emaillike) if self.emaillike and constants.net.LIGHTNING_ENABLED else None
                 if lnurl is not None and (lnurl_result := await try_resolve_lnurlpay(lnurl)):
                     openalias_task.cancel()
                     self._type = PaymentIdentifierType.LNADDR

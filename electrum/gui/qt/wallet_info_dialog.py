@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout, QPushButton, QWidget, QTabWidget)
 
 from electrum.plugin import run_hook
+from electrum import constants
 from electrum.i18n import _
 from electrum.wallet import Multisig_Wallet
 from electrum.wizard import WizardViewState
@@ -72,7 +73,8 @@ class WalletInfoDialog(WindowModalDialog):
             grid.addWidget(WWLabel(ks_type), cur_row, 1)
             cur_row += 1
         # lightning
-        grid.addWidget(WWLabel(_('Lightning') + ':'), cur_row, 0)
+        if constants.net.LIGHTNING_ENABLED:
+            grid.addWidget(WWLabel(_('Lightning') + ':'), cur_row, 0)
         from .util import IconLabel
         if wallet.has_lightning():
             if wallet.lnworker.has_deterministic_node_id():
@@ -97,7 +99,7 @@ class WalletInfoDialog(WindowModalDialog):
             nodeid_e = ShowQRLineEdit(nodeid_text, config, title=_("Node ID"))
             grid.addWidget(nodeid_e, cur_row, 0, 1, 4)
             cur_row += 1
-        else:
+        elif constants.net.LIGHTNING_ENABLED:
             if wallet.can_have_lightning():
                 grid.addWidget(WWLabel('Not enabled'), cur_row, 1)
                 button = QPushButton(_("Enable"))

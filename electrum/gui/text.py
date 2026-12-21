@@ -14,6 +14,7 @@ except ImportError:  # only use vendored lib as fallback, to allow Linux distros
     from electrum._vendor import pyperclip
 
 from electrum.gui import BaseElectrumGui
+from electrum import constants
 from electrum.bip21 import parse_bip21_URI
 from electrum.util import format_time
 from electrum.util import EventListener, event_listener
@@ -239,7 +240,8 @@ class ElectrumGui(BaseElectrumGui, EventListener):
         self.add_edit_line(7, 2, _("Expiry"), self.str_recv_expiry, 15)
         self.add_button(9, 15, _("[Clear]"), self.do_clear_request)
         self.add_button(9, 25, _("[Onchain]"), lambda: self.do_create_request(lightning=False))
-        self.add_button(9, 35, _("[Lightning]"), lambda: self.do_create_request(lightning=True))
+        if constants.net.LIGHTNING_ENABLED:
+            self.add_button(9, 35, _("[Lightning]"), lambda: self.do_create_request(lightning=True))
         self.print_requests_list(13, 2, offset_pos=6)
         return
 

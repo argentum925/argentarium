@@ -86,6 +86,7 @@ class AbstractNet:
     # argentum fork: per-network feature switches.
     CHECK_POW: bool = True  # verify difficulty and work of headers (Bitcoin's, or argentum's: DIFFICULTY_RULE)
     SEGWIT_ENABLED: bool = True  # chain accepts witness outputs (bech32 addresses, segwit seeds)
+    LIGHTNING_ENABLED: bool = True  # False: the wallet has no Lightning, whatever SEGWIT_ENABLED says
     HAS_FIAT_RATES: bool = True  # exchange-rate providers in exchange_rate.py quote this coin
     AUXPOW: bool = False  # merge-mined: servers may append auxpow data to headers
     KNOWN_BLOCK_HASHES: Mapping[int, str] = {}  # height -> hash; a header that differs is refused
@@ -312,13 +313,14 @@ class argentumMainnet(AbstractNet):
     but difficulty is per algorithm, so headers are checked for linkage and against
     KNOWN_BLOCK_HASHES only, not for proof of work.
     SegWit is not active yet. Until it is, anyone can spend the coins of a SegWit address,
-    so none may be created or paid to. Lightning needs SegWit.
+    so none may be created or paid to. Lightning is switched off for good, also with SegWit.
     """
 
     NET_NAME = "argentum"
     TESTNET = False
     CHECK_POW = True  # argentum's difficulty, header rules, work, merge-mining proofs and chain work
     SEGWIT_ENABLED = False
+    LIGHTNING_ENABLED = False
     HAS_FIAT_RATES = False
     AUXPOW = True
     # argentum plans an algorithm swap that brings Equihash (nVerusSwapHeight). It is not scheduled. Until then

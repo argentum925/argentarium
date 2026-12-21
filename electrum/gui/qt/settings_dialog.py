@@ -365,7 +365,8 @@ class SettingsDialog(QDialog, QtEventListener):
         units_widgets = []
         units_widgets.append((unit_label, unit_combo))
         units_widgets.append((nz_label, nz))
-        units_widgets.append((msat_cb, None))
+        if constants.net.LIGHTNING_ENABLED:
+            units_widgets.append((msat_cb, None))
         units_widgets.append((thousandsep_cb, None))
         lightning_widgets = []
         lightning_widgets.append((trampoline_cb, None))
@@ -383,9 +384,10 @@ class SettingsDialog(QDialog, QtEventListener):
         tabs_info = [
             (gui_widgets, _('Appearance')),
             (units_widgets, _('Units')),
-            (lightning_widgets, _('Lightning')),
             (misc_widgets, _('Misc')),
         ]
+        if constants.net.LIGHTNING_ENABLED:
+            tabs_info.insert(2, (lightning_widgets, _('Lightning')))
         if constants.net.HAS_FIAT_RATES:
             tabs_info.insert(2, (fiat_widgets, _('Fiat')))
         for widgets, name in tabs_info:
