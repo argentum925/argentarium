@@ -1,7 +1,7 @@
 name: security-review
 
 on:
-  pull_request_target:
+  # argentum: not automatic, it is upstream's code review and needs a key
   workflow_dispatch:
     inputs:
       pr_number:

@@ -212,13 +212,13 @@ cat d
 
 ### How to install apks built by the CI on my phone?
 
-The CI (GitHub Actions) builds apks on a nightly schedule.
-See the [`builds` workflow](https://github.com/spesmilo/electrum/actions/workflows/builds.yml).
-Open the run of interest and download the `electrum-android-*` artifact.
+The CI (GitHub Actions) builds apks once a week.
+See the [`builds` workflow](https://github.com/argentum925/argentarium/actions/workflows/builds.yml).
+Open the run of interest and download the `argentarium-android-*` artifact.
 The apk is built in `debug` mode, and is signed using an ephemeral RSA key.
 
 For tech demo purposes, you can directly install this apk on your phone.
-However, if you already have electrum installed on your phone, Android's TOFU signing model
+However, if you already have argentarium installed on your phone, Android's TOFU signing model
 will not let you upgrade that to the CI apk due to mismatching signing keys. As the CI key
 is ephemeral, it is not even possible to upgrade from an older CI apk to a newer CI apk.
 

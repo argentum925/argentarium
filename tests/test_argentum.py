@@ -3739,6 +3739,24 @@ class TestNames(argentumTestCase):
         with open(os.path.join(self.ROOT, *path), encoding="utf-8") as f:
             return f.read()
 
+    def test_jobs_that_run_automatically_on_github(self):
+        # the tests, and the builds once a week, for now without macOS; Electrum's other jobs need its keys or a Bitcoin node, and
+        # a merge can bring a new one
+        folder = os.path.join(self.ROOT, ".github", "workflows")
+        if not os.path.isdir(folder):
+            self.skipTest("not in the source package")
+        starts = {}
+        for name in os.listdir(folder):
+            section = re.search(r"^on:\n(.*?)^\S", self.read(folder, name), re.M | re.S).group(1)
+            starts[name] = re.findall(r"^  (\w+):", section, re.M)
+        self.assertEqual(["push", "pull_request", "workflow_dispatch"], starts.pop("tests.yml"))
+        self.assertEqual(["schedule", "workflow_dispatch"], starts.pop("builds.yml"))
+        builds = self.read(folder, "builds.yml")
+        self.assertEqual(["30 2 * * 1"], re.findall(r"cron: '(.*?)'", builds))
+        self.assertIn("  macos:\n    name: \"build: macOS\"\n    if: ${{ inputs.target == 'all' || inputs.target == 'macos' }}\n", builds)
+        self.assertIn("regtest.yml", starts)
+        self.assertEqual({name: ["workflow_dispatch"] for name in starts}, starts)
+
     def translated_texts(self):
         """(file, text) of each _("...") and qsTr("...") in the app, without the plugins that argentum refuses."""
         refused = [os.path.join("plugins", name) for name in constants.argentumMainnet.REFUSED_PLUGINS]

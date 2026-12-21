@@ -9,7 +9,7 @@ Language: Python (>= 3.11)
 Homepage: https://github.com/argentum925/argentarium
 ```
 
-[![Build Status](https://github.com/argentum925/argentarium/actions/workflows/builds.yml/badge.svg?branch=master)](https://github.com/argentum925/argentarium/actions/workflows/builds.yml)
+[![Tests](https://github.com/argentum925/argentarium/actions/workflows/tests.yml/badge.svg?branch=master)](https://github.com/argentum925/argentarium/actions/workflows/tests.yml)
 [![Help translate Electrum online](https://d322cqt584bo4o.cloudfront.net/electrum/localized.svg)](https://crowdin.com/project/electrum)
 
 
