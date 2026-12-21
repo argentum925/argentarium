@@ -20,12 +20,15 @@ from types import SimpleNamespace
 from typing import Optional, Tuple
 from unittest import mock
 
+import aiohttp
+import aiohttp.web
 import aiorpcx
 from aiorpcx.session import ExcessiveSessionCostError
 import dns.rrset
 import electrum_ecc as ecc
 
-from electrum import argpow, auxpow, bip21, bip32, bitcoin, blockchain, constants, fee_policy, keystore, mnemonic, segwit_addr, util
+from electrum import argpow, auxpow, bip21, bip32, bitcoin, blockchain, constants, fee_policy, keystore, mnemonic, segwit_addr, util, verifier
+from electrum.base_crash_reporter import BaseCrashReporter
 from electrum.bip39_recovery import account_discovery
 from electrum.bitcoin import COIN
 from electrum.blockchain import Blockchain, BlockchainManager, InvalidHeader, deserialize_header, hash_header, \
@@ -35,13 +38,17 @@ from electrum.fee_policy import FeePolicy
 from electrum.interface import _to_basic_header, GracefulDisconnect, Interface, PaddedRSTransport, RequestCorrupted, ServerAddr
 from electrum.network import Network
 from electrum.simple_config import SimpleConfig
+from electrum.synchronizer import Notifier
 from electrum.transaction import BCDataStream, PartialTransaction, PartialTxOutput, SerializationError, Transaction, TxInput, TxOutpoint, TxOutput, parse_output, script_GetOp
-from electrum.address_synchronizer import TX_HEIGHT_UNCONFIRMED
+from electrum.address_synchronizer import AddressSynchronizer, TX_HEIGHT_UNCONFIRMED
 from electrum.contacts import Contacts
 from electrum.plugin import Plugins
+from electrum.util import TxMinedInfo
 from electrum.wallet import CannotBumpFee, CannotDoubleSpendTx, restore_wallet_from_text
+from electrum.wallet_db import WalletDB
+from electrum.wizard import ServerConnectWizard
 
-from . import ElectrumTestCase
+from . import ElectrumTestCase, test_network, test_wizard
 from .toyserver.toynetwork import ToyNetwork
 from .toyserver.toyserver import ToyServer, ToyServerSession
 
@@ -1447,9 +1454,9 @@ class TestPaymentProof(argentumChainCase):
         self.store_group()
         self.assertTrue(self.connect_after(self.data(self.CHECKPOINT + 1, self.HEIGHT + 5)))
 
-    async def check(self, *, txid=None, pos=None, branch=None, height=None):
-        """The server answers with this proof; returns the payments the wallet was told are verified."""
-        from electrum import verifier
+    async def check(self, *, txid=None, pos=None, branch=None, height=None, server_chain=None):
+        """The server answers with this proof; returns the payments the wallet was told are verified. server_chain: the
+        chain the server is on, if it is not the one the proofs of the wallet are for."""
         txid = txid or self.TXID
         proof = {'block_height': height or self.HEIGHT, 'pos': self.POS if pos is None else pos,
                  'merkle': self.BRANCH if branch is None else branch}
@@ -1468,13 +1475,15 @@ class TestPaymentProof(argentumChainCase):
                 return False
         chain = self.chain
         spv.blockchain = chain
-        spv.interface = SimpleNamespace(get_merkle_for_transaction=get_merkle_for_transaction, blockchain=lambda: chain)
+        spv.interface = SimpleNamespace(get_merkle_for_transaction=get_merkle_for_transaction,
+                                        blockchain=lambda: server_chain or chain)
         spv.network = SimpleNamespace(bhi_lock=lambda priority: Lock(), blockchain=lambda: chain,
                                       config=SimpleNamespace(NETWORK_SKIPMERKLECHECK=False))
         spv.wallet = SimpleNamespace(add_verified_tx=lambda tx_hash, info: verified.append((tx_hash, info)))
         spv._requests_sent = spv._requests_answered = 0
         spv._network_request_semaphore = asyncio.Semaphore(1)
         spv.requested_merkle, spv.merkle_roots = {txid}, {}
+        self.spv = spv
         await spv._request_and_verify_single_proof(txid, self.HEIGHT)
         return verified
 
@@ -1498,6 +1507,184 @@ class TestPaymentProof(argentumChainCase):
             with self.subTest(name):
                 with self.assertRaisesRegex(GracefulDisconnect, "merkle verification failed"):
                     await self.check(**change)
+
+    async def test_server_is_on_another_chain(self):
+        # the proof is dropped and asked for again later. A proof that fits only the server's chain is no reason to disconnect.
+        # Stand-in: the server's chain. Control: test_real_proof, the same proof with the server on our chain.
+        for name, change in {"fits our chain": {}, "does not fit our chain": dict(height=self.HEIGHT + 1)}.items():
+            with self.subTest(name):
+                self.assertEqual([], await self.check(server_chain=object(), **change))
+                self.assertEqual((set(), {}), (self.spv.requested_merkle, self.spv.merkle_roots))
+
+    async def test_chain_changes_while_the_proof_is_checked(self):
+        # the check can ask the server for more, and the chain can change meanwhile. Stand-in: the change itself.
+        # Control: test_real_proof, the same proof without the change.
+        real_check = verifier.verify_tx_is_in_block_with_network_fallback
+
+        async def check_then_reorg(*args, **kwargs):
+            await real_check(*args, **kwargs)
+            self.spv.blockchain = object()
+        with mock.patch.object(verifier, "verify_tx_is_in_block_with_network_fallback", check_then_reorg):
+            self.assertEqual([], await self.check())
+        self.assertEqual((set(), {}), (self.spv.requested_merkle, self.spv.merkle_roots))
+
+    GONE = "ab" * 32
+
+    def wallet_with_two_verified_payments(self):
+        """The real payment, and one above it in a block that our chain does not have. Real: the wallet database and
+        AddressSynchronizer. Stand-in: the second payment and its block, made up."""
+        adb = AddressSynchronizer(WalletDB('', storage=None, upgrade=False), SimpleConfig({'electrum_path': self.electrum_path}))
+        for txid, height, block in ((self.TXID, self.HEIGHT, self.chain.get_hash(self.HEIGHT)), (self.GONE, self.HEIGHT + 1, "cd" * 32)):
+            adb.add_verified_tx(txid, TxMinedInfo(_height=height, timestamp=0, txpos=self.POS, header_hash=block))
+        self.assertEqual({self.TXID, self.GONE}, set(adb.db.list_verified_tx()))
+        return adb
+
+    async def test_stored_proofs_are_checked_at_start(self):
+        # the chain changed while the wallet was closed: the payment in a block that is gone is not verified any more.
+        # Real: SPV.__init__. Stand-in: the network, which only hands over our chain. Control: the real payment stays verified.
+        adb = self.wallet_with_two_verified_payments()
+        verifier.SPV(SimpleNamespace(blockchain=lambda: self.chain, interface=None, asyncio_loop=asyncio.get_running_loop()), adb)
+        self.assertEqual({self.TXID}, set(adb.db.list_verified_tx()))
+        self.assertEqual({self.GONE: self.HEIGHT + 1}, adb.unverified_tx)
+
+    async def test_stored_proofs_are_checked_when_the_server_changes_its_chain(self):
+        # Real: SPV._maybe_undo_verifications. Stand-ins: the chain before and the server connection.
+        # Control: the real payment stays verified and keeps its proof.
+        spv = verifier.SPV.__new__(verifier.SPV)
+        spv.logger = logging.getLogger("test")
+        spv.wallet = self.wallet_with_two_verified_payments()
+        spv.blockchain = object()  # the chain before
+        spv.interface = SimpleNamespace(blockchain=lambda: self.chain)
+        spv.merkle_roots = {self.TXID: "kept", self.GONE: "asked for again"}
+        spv._maybe_undo_verifications()
+        self.assertIs(self.chain, spv.blockchain)
+        self.assertEqual({self.TXID}, set(spv.wallet.db.list_verified_tx()))
+        self.assertEqual({self.GONE: self.HEIGHT + 1}, spv.wallet.unverified_tx)
+        self.assertEqual({self.TXID: "kept"}, spv.merkle_roots)
+
+
+class argentumWebCase(argentumTestCase):
+    """A web server on this computer. Holds no tests."""
+
+    async def serve(self, answer) -> int:
+        """answer: the handler for every request. Returns the port."""
+        app = aiohttp.web.Application()
+        app.router.add_route('*', '/{path:.*}', answer)
+        runner = aiohttp.web.AppRunner(app)
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        await aiohttp.web.TCPSite(runner, '127.0.0.1', 0).start()
+        return runner.addresses[0][1]
+
+
+class TestAnswerSize(argentumWebCase):
+    """The size limit for the answer of a web service, through Network.async_send_http_on_proxy. Real: the wallet's web
+    session and a web server on this computer."""
+
+    async def test_limit(self):
+        async def answer(request):
+            response = aiohttp.web.Response(body=bytes(int(request.query['size'])))
+            if 'packed' in request.query:
+                response.enable_compression(aiohttp.web.ContentCoding.gzip)
+            return response
+        url = f"http://127.0.0.1:{await self.serve(answer)}/"
+        for packed in ({}, {'packed': '1'}):  # packed, the answer is small until it is unpacked
+            with self.subTest(packed=bool(packed)):
+                body = await Network.async_send_http_on_proxy('get', url, params={'size': '1000000', **packed})  # control
+                self.assertEqual(1_000_000, len(body))
+                with self.assertRaisesRegex(aiohttp.ClientPayloadError, "exceeds 1000000 bytes"):
+                    await Network.async_send_http_on_proxy('get', url, params={'size': '1000001', **packed})
+
+
+    async def test_limit_of_the_crash_report(self):
+        # Real: BaseCrashReporter.do_post. Stand-in: the object it is called on. Control: a small answer is read.
+        async def answer(request):
+            return aiohttp.web.Response(body=b" " * size)
+        url = f"http://127.0.0.1:{await self.serve(answer)}/"
+        size = 0
+        self.assertEqual("", await BaseCrashReporter.do_post(None, None, url, "data"))
+        size = 1_000_001
+        with self.assertRaisesRegex(aiohttp.ClientPayloadError, "exceeds 1000000 bytes"):
+            await BaseCrashReporter.do_post(None, None, url, "data")
+
+
+    async def test_notifier_does_not_read_the_answer(self):
+        # the daemon tells a web address of a change at a watched address; that server could answer without end.
+        # Real: Notifier._on_address_status. Stand-in: the notifier it runs on. Control: the answer arrives and is logged.
+        async def answer(request):
+            response = aiohttp.web.StreamResponse()
+            await response.prepare(request)
+            for i in range(3000):  # 30 seconds, far longer than the test waits
+                await response.write(bytes(65536))
+                await asyncio.sleep(0.01)
+            return response
+        url = f"http://127.0.0.1:{await self.serve(answer)}/"
+        notifier = SimpleNamespace(watched_addresses={"address": [url]}, logger=logging.getLogger("test"), network=SimpleNamespace(proxy=None))
+        with self.assertLogs("test", level="INFO") as logs:
+            await asyncio.wait_for(Notifier._on_address_status(notifier, "address", "status"), timeout=5)
+        self.assertIn("Got Response for address", "".join(logs.output))
+
+
+class TestChainOfAConnection(argentumTestCase):
+    """Interface moves itself to the chain with the most work that holds the newest header of its server. Stand-ins: the
+    chains and the look up (BlockchainManager.check_header has tests of its own)."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.iface = test_network.MockInterface(SimpleConfig({'electrum_path': self.electrum_path}))
+        self.old, self.new = (SimpleNamespace(forkpoint=0, height=lambda: 5) for i in range(2))
+        self.iface._blockchain, self.iface.tip_header = self.old, {'block_height': 5}
+        self.iface.bc_mgr = SimpleNamespace(check_header=lambda header: self.new)
+
+    async def test_not_while_headers_are_handled(self):
+        self.iface._bhi_lock_taken_time = time.monotonic()
+        util.trigger_callback('blockchain_updated')
+        self.assertIs(self.old, self.iface.blockchain())
+        self.iface._bhi_lock_taken_time = None  # control
+        util.trigger_callback('blockchain_updated')
+        self.assertIs(self.new, self.iface.blockchain())
+
+    async def test_others_are_told(self):
+        told = []
+
+        def listener(*args):  # kept in a name: the register holds it weakly
+            told.append(self.iface.blockchain())
+        util.register_callback(listener, ['blockchain_updated'])
+        self.iface.bc_mgr.check_header = lambda header: self.old  # control: the chain stays, nobody is told
+        self.iface._maybe_reassign_chain_based_on_tip()
+        self.assertEqual([], told)
+        self.iface.bc_mgr.check_header = lambda header: self.new
+        self.iface._maybe_reassign_chain_based_on_tip()
+        self.assertEqual([self.new], told)
+
+    async def test_a_closed_connection_does_not_listen(self):
+        async def down(interface):
+            pass
+
+        async def lost(interface):
+            raise GracefulDisconnect("lost")
+        self.iface.network.connection_down = down
+        util.trigger_callback('blockchain_updated')  # control: while connected it listens
+        self.assertIs(self.new, self.iface.blockchain())
+        self.iface._blockchain = self.old
+        await Interface.handle_disconnect(lost)(self.iface)
+        util.trigger_callback('blockchain_updated')
+        self.assertIs(self.old, self.iface.blockchain())
+
+
+class TestWizardLog(argentumTestCase):
+
+    def test_no_password_of_the_proxy(self):
+        # Real: the three steps of ServerConnectWizard. Stand-in: the daemon (the one of the wizard's tests).
+        wizard = ServerConnectWizard(test_wizard.DaemonMock(SimpleConfig({'electrum_path': self.electrum_path})))
+        data = {'autoconnect': True, 'server': '', 'proxy': {'enabled': False, 'user': 'alice', 'password': 'proxy-secret'}}
+        for step in (wizard.do_configure_proxy, wizard.do_configure_server, wizard.do_enable_autoconnect):
+            with self.subTest(step.__name__):
+                with self.assertLogs('electrum.wizard', level='DEBUG') as logs:
+                    step(data)
+                self.assertNotIn('proxy-secret', '\n'.join(logs.output))
+                if step == wizard.do_configure_proxy:  # control: the proxy itself is in the log
+                    self.assertIn('alice', '\n'.join(logs.output))
 
 
 class TestChainWork(argentumChainCase):
