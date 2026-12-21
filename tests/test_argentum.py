@@ -3115,7 +3115,7 @@ class TestLeftoversOfBitcoin(argentumTestCase):
             from types import SimpleNamespace
             from unittest import mock
             try:
-                from PyQt6.QtWidgets import QApplication, QHBoxLayout, QTabWidget
+                from PyQt6.QtWidgets import QApplication, QCheckBox, QHBoxLayout, QTabWidget
                 from electrum.gui.qt.address_list import AddressList
                 from electrum.gui.qt.history_list import HistoryList
                 from electrum.gui.qt.my_treeview import create_toolbar_with_menu
@@ -3130,7 +3130,7 @@ class TestLeftoversOfBitcoin(argentumTestCase):
                 config = SimpleConfig({"electrum_path": sys.argv[1]})
                 window = SimpleNamespace(network=None, app=mock.MagicMock(), fx=None, wallet=mock.MagicMock())
                 tabs = SettingsDialog(window, config).findChild(QTabWidget)
-                print([tabs.tabText(i) for i in range(tabs.count())])
+                print([tabs.tabText(i) for i in range(tabs.count())] + [box.text() for box in tabs.findChildren(QCheckBox) if "msat" in box.text()])
                 for tab in (AddressList, HistoryList):  # the menu that the real tab builds
                     toolbar, menu = create_toolbar_with_menu(config, "")
                     view = mock.MagicMock()
@@ -3152,7 +3152,7 @@ class TestLeftoversOfBitcoin(argentumTestCase):
         self.assertEqual([["Appearance", "Units", "Misc"],
                           ["Show Filter"],
                           ["Filter by Date", "&Plot", "&Export"]], argentum)
-        self.assertEqual([["Appearance", "Units", "Fiat", "Lightning", "Misc"],
+        self.assertEqual([["Appearance", "Units", "Fiat", "Lightning", "Misc", "Show Lightning amounts with msat precision"],
                           ["Show Filter", "Show Fiat balances"],
                           ["Filter by Date", "Show Fiat Values", "Show Capital Gains", "&Summary", "&Plot", "&Export"]], bitcoin)  # control
 
@@ -3320,6 +3320,17 @@ class TestNoLightning(argentumTestCase):
             for page in pages:
                 shown = [w for w in page.findChildren(QWidget) if w.isVisibleTo(page) and isinstance(w, (QLabel, QAbstractButton))]
                 print(sum(bool(re.search("lightning|channel", w.text() + w.toolTip() + getattr(w, "help_text", ""), re.I)) for w in shown))
+            from electrum.gui.qt import confirm_tx_dialog, contact_list
+            payment = confirm_tx_dialog.ConfirmTxDialog(window=window, make_tx=mock.Mock(side_effect=util.NotEnoughFunds), output_value=1)
+            print(sum(bool(re.search("lightning|submarine", a.text(), re.I)) for a in payment.pref_menu.actions()))
+            window.query_choice = mock.Mock(return_value=None)
+            window.receive_tab.expiry_dialog()
+            print(window.query_choice.call_args.args[0].count("Lightning"))
+            window.contacts["someone@example.com"] = ("lnaddress", "someone")  # a wallet file can hold one
+            with mock.patch.object(contact_list, "read_QIcon", side_effect=contact_list.read_QIcon) as icon, \\
+                    mock.patch.object(window.contact_list, "maybe_defer_update", return_value=False):  # the tab is not open
+                window.contact_list.update()
+            print(icon.call_args_list.count(mock.call("lightning")))
             sys.stdout.flush()
             os._exit(0)
         """
@@ -3333,83 +3344,35 @@ class TestNoLightning(argentumTestCase):
                 self.skipTest(r.stderr)
             self.assertEqual(0, r.returncode, r.stderr[-2000:])
             found = [int(line) for line in r.stdout.splitlines() if line.isdigit()]
-            with self.subTest(lightning=switch):  # tab and View menu, send, wallet information, new contact
+            with self.subTest(lightning=switch):
+                # tab and View menu, send, wallet information, new contact, Tools of a payment, expiry of a request, contact
                 self.assertEqual(2 if switch == "on" else 0, found[0])
-                self.assertEqual([switch == "on"] * 3, [n > 0 for n in found[1:]])
+                self.assertEqual([switch == "on"] * 6, [n > 0 for n in found[1:]])
 
-    def test_phone_pages(self):
-        # the real phone app in a process of its own, with a new wallet and a network that is never started
-        code = """if 1:
-            import os, re, sys, threading, time
-            try:
-                from PyQt6.QtCore import QTimer
-                from PyQt6.QtQml import QQmlExpression, qmlContext
-                from electrum.gui.qml import ElectrumGui
-            except ImportError as e:
-                sys.exit(f"no phone gui: {e!r}")
-            from electrum import constants, mnemonic, util
-            from electrum.daemon import Daemon
-            from electrum.plugin import Plugins
-            from electrum.simple_config import SimpleConfig
-            from electrum.wallet import restore_wallet_from_text
-            sys.excepthook = lambda *args: (sys.__excepthook__(*args), sys.stderr.flush(), os._exit(1))
-            threading.Timer(50, os._exit, (2,)).start()
-            if sys.argv[2] == "on":
-                type("On", (constants.net,), {"LIGHTNING_ENABLED": True, "SEGWIT_ENABLED": True}).set_as_network()
-            util.create_and_start_event_loop()
-            config = SimpleConfig({"electrum_path": sys.argv[1], "cmd": "gui", "gui": "qml", "server": "127.0.0.1:1:t", "oneserver": True, "auto_connect": False})
-            seed = mnemonic.Mnemonic("en").make_seed(seed_type="segwit" if constants.net.SEGWIT_ENABLED else "standard")
-            config.CURRENT_WALLET = os.path.join(sys.argv[1], "wallet")
-            config.TERMS_OF_USE_ACCEPTED = 1000
-            restore_wallet_from_text(seed, path=config.CURRENT_WALLET, config=config, gap_limit=2)["wallet"].save_db()
-            gui = ElectrumGui(config, Daemon(config, listen_jsonrpc=False, start_network=False), Plugins(config, "qml"))
+    def test_terminal_window(self):
+        # the page for a new request. Real: ElectrumGui.print_receive_tab. Stand-in: the terminal
+        try:
+            from electrum.gui.text import ElectrumGui
+        except ImportError as e:  # Windows has no curses
+            self.skipTest(repr(e))
+        for net, buttons in ((self.OFF, ["[Clear]", "[Onchain]"]), (self.ON, ["[Clear]", "[Onchain]", "[Lightning]"])):
+            net.set_as_network()
+            window = mock.Mock()
+            window.wallet.get_unpaid_requests.return_value = []
+            ElectrumGui.print_receive_tab(window)
+            self.assertEqual(buttons, [call.args[2] for call in window.add_button.call_args_list])
 
-            def js(code):
-                root = gui.app.engine.rootObjects()[0]
-                expression = QQmlExpression(qmlContext(root), root, code)
-                value = expression.evaluate()
-                if expression.hasError():
-                    raise Exception(expression.error().toString())
-                return value[0] if isinstance(value, tuple) else value
-
-            def texts(item):
-                if not item.isVisible():
-                    return []
-                text = item.property("text")
-                found = [text] if isinstance(text, str) and re.search("lightning|channel|trampoline|onchain", text, re.I) else []
-                return sum((texts(child) for child in item.childItems()), found)
-
-            def look():
-                while not js("Daemon.currentWallet ? true : false"):
-                    gui.app.processEvents()
-                    time.sleep(0.01)
-                overlay = gui.app.engine.rootObjects()[0].contentItem()  # with the dialogs
-                for show in ("0", *(f"stack.push(Qt.resolvedUrl('{page}.qml'), {{}}, 0)" for page in (
-                        "Preferences", "NetworkOverview", "WalletDetails", "BalanceDetails")),
-                        "stack.push(Qt.resolvedUrl('About.qml'), {}, 0); "  # below the dialog: a page without Lightning
-                        "Qt.createComponent('ReceiveDetailsDialog.qml').createObject(app).open()"):
-                    js(show)
-                    end = time.monotonic() + 0.5
-                    while time.monotonic() < end:
-                        gui.app.processEvents()
-                    print("found", len(texts(overlay)), sorted(set(texts(overlay))))
-                sys.stdout.flush()
-                os._exit(0)
-            QTimer.singleShot(0, look)
-            gui.app.exec()
-        """
-        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        for switch in ("off", "on"):  # on: control
-            folder = os.path.join(self.unittest_base_path, switch)
-            os.mkdir(folder)
-            r = subprocess.run([sys.executable, "-B", "-c", code, folder, switch], cwd=root, capture_output=True, text=True, timeout=60,
-                               env=dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software"))
-            if "no phone gui" in r.stderr:
-                self.skipTest(r.stderr)
-            self.assertEqual(0, r.returncode, r.stderr[-2000:])
-            found = [int(n) for n in re.findall(r"^found (\d+)", r.stdout, re.M)]
-            with self.subTest(lightning=switch):  # main page, settings, network, wallet, balance, new request
-                self.assertEqual([switch == "on"] * 6, [n > 0 for n in found], r.stdout)
+    def test_gossip_setting_of_the_phone(self):
+        # a settings file can have it on; the phone then shows a Lightning icon in its title line
+        try:
+            from electrum.gui.qml.qeconfig import QEConfig
+        except ImportError:
+            self.skipTest("needs PyQt6")
+        config = SimpleConfig({"electrum_path": self.electrum_path})
+        config.LIGHTNING_USE_GOSSIP = True
+        for net, used in ((self.OFF, False), (self.ON, True)):
+            net.set_as_network()
+            self.assertIs(used, QEConfig.useGossip.fget(SimpleNamespace(config=config)))
 
     def test_link_opened_on_the_phone(self):
         try:
@@ -3423,6 +3386,194 @@ class TestNoLightning(argentumTestCase):
                     app = mock.Mock(_app_started=True)
                     QEAppController.on_new_intent(app, mock.Mock(getDataString=lambda: "x", getScheme=lambda: scheme))
                     self.assertEqual(taken, app.uriReceived.emit.called)
+
+
+class TestPhonePages(argentumTestCase):
+    """The real phone app without a screen, with a new wallet and a network that is never started. It runs once for each
+    setting, in processes of their own, all at the same time. The other settings are the controls: each differs in one
+    point from argentum, "lightning" from "segwit". Stand-in: the library that reads the camera's picture."""
+
+    SETTINGS = {
+        "argentum": {},
+        "segwit": {"SEGWIT_ENABLED": True},
+        "fees": {"FLAT_FEERATE": None},
+        "lightning": {"SEGWIT_ENABLED": True, "LIGHTNING_ENABLED": True},
+        "library": {},  # argentum, and libargpow is missing when the app starts
+    }
+    APP = """if 1:
+        import json, os, sys, threading, time
+        from unittest import mock
+        try:
+            from PyQt6.QtCore import QTimer
+            from PyQt6.QtQml import QQmlExpression, qmlContext
+            from electrum.gui.qml import ElectrumGui
+        except ImportError as e:
+            sys.exit(f"no phone gui: {e!r}")
+        from electrum import argpow, constants, mnemonic, util
+        from electrum.daemon import Daemon
+        from electrum.plugin import Plugins
+        from electrum.simple_config import SimpleConfig
+        from electrum.wallet import restore_wallet_from_text
+        folder, setting, changes = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+        sys.excepthook = lambda *args: (sys.__excepthook__(*args), sys.stderr.flush(), os._exit(1))
+        threading.Timer(80, os._exit, (2,)).start()
+        type(constants.net.__name__, (constants.net,), changes).set_as_network()
+        no_library = mock.patch.multiple(argpow, _lib=None, LIBRARY_PATHS=["/nonexistent/libargpow.so"])
+        if setting == "library":
+            no_library.start()
+        mock.patch("electrum.gui.qml.qeqr.get_qr_reader").start()
+        util.create_and_start_event_loop()
+        config = SimpleConfig({"electrum_path": folder, "cmd": "gui", "gui": "qml", "server": "127.0.0.1:1:t", "oneserver": True, "auto_connect": False})
+        config.CURRENT_WALLET = os.path.join(folder, "wallet")
+        config.TERMS_OF_USE_ACCEPTED = 1000
+        seed = mnemonic.Mnemonic("en").make_seed(seed_type="segwit" if constants.net.SEGWIT_ENABLED else "standard")
+        restore_wallet_from_text(seed, path=config.CURRENT_WALLET, config=config, gap_limit=2)["wallet"].save_db()
+        gui = ElectrumGui(config, Daemon(config, listen_jsonrpc=False, start_network=False), Plugins(config, "qml"))
+        window = gui.app.engine.rootObjects()[0]
+        seen = {}
+
+        def js(code, scope=window):
+            expression = QQmlExpression(qmlContext(scope), scope, code)
+            value = expression.evaluate()
+            if expression.hasError():
+                raise Exception(code + ": " + expression.error().toString())
+            return value[0] if isinstance(value, tuple) else value
+
+        def wait(seconds=0.4):
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                gui.app.processEvents()
+
+        def texts(item):
+            if not item.isVisible():
+                return []
+            text = item.property("text")
+            found = [text] if isinstance(text, str) and text else []
+            if "Slider" in item.metaObject().className():
+                found.append("<slider>")
+            return sum((texts(child) for child in item.childItems()), found)
+
+        def look(name, item):
+            wait()
+            seen[name] = sorted(set(texts(item)))
+
+        def look_at_all():
+            while not js("Daemon.currentWallet ? true : false"):
+                gui.app.processEvents()
+            look("start", window.contentItem())  # with the dialogs
+            main = js("stack.currentItem")
+            js("menu.open()", main)
+            look("menu", js("menu.contentItem", main))
+            js("menu.close()", main)
+            for name, code in (
+                    ("payment", "confirmPaymentDialog.createObject(app, {satoshis: Daemon.currentWallet.confirmedBalance, address: ''})"),
+                    ("scan", "Qt.createComponent('SendDialog.qml').createObject(app, {piResolver: {busy: false}})"),
+                    ("request", "Qt.createComponent('ReceiveDetailsDialog.qml').createObject(app)"),
+                    ("nostr", "Qt.createComponent('NostrConfigDialog.qml').createObject(app)")):
+                dialog = js(code, main)
+                js("open()", dialog)
+                look(name, js("contentItem.parent", dialog))
+                js("close()", dialog)
+            for page in ("Preferences", "WalletDetails", "BalanceDetails", "NetworkOverview"):
+                js(f"stack.push(Qt.resolvedUrl('{page}.qml'), {{}}, 0)")
+                look(page, js("stack.currentItem"))
+            wizard = js("newWalletWizard.createObject(app)")
+            js("open()", wizard)
+            for name, view, data in (
+                    ("wallet type", "wallet_type", {}),
+                    ("one key", "script_and_derivation", {"wallet_type": "standard"}),
+                    ("several keys", "script_and_derivation", {"wallet_type": "multisig", "multisig_participants": 2})):
+                js(f"_loadNextComponent('{view}', {json.dumps(data)}); pages.currentIndex = pages.count - 1", wizard)
+                page = js("pages.currentItem", wizard)
+                look(name, page)
+                seen[name + ", chosen"] = json.loads(js("apply(); JSON.stringify(wizard_data)", page))
+            js("doReject()", wizard)
+            if setting == "argentum":  # the library is found missing while the app is open
+                with no_library:
+                    gui.daemon.network.argentum_warnings.check_library()
+                look("library gone", window.contentItem())
+                look("library gone, network page", js("stack.currentItem"))
+            print("SEEN" + json.dumps(seen))
+            sys.stdout.flush()
+            os._exit(0)
+        QTimer.singleShot(0, look_at_all)
+        gui.app.exec()
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        cls.seen, started = {}, {}
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            for setting, changes in cls.SETTINGS.items():
+                os.mkdir(os.path.join(folder, setting))
+                started[setting] = subprocess.Popen(
+                    [sys.executable, "-B", "-c", cls.APP, os.path.join(folder, setting), setting, json.dumps(changes)],
+                    cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    env=dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software"))
+            results = {setting: (*app.communicate(timeout=90), app.returncode) for setting, app in started.items()}
+        for setting, (out, err, code) in results.items():
+            if "no phone gui" in err:
+                raise unittest.SkipTest(err)
+            if code != 0:
+                raise Exception(f"the phone app failed ({setting}, {code}): {err[-2000:]}")
+            cls.seen[setting] = json.loads(out.partition("SEEN")[2])
+
+    def test_no_lightning(self):
+        pages = {  # a text that every setting shows, so the page did open
+            "start": "Balance:", "menu": "Wallet details", "payment": "Mining fee", "scan": "Enter manually", "request": "Description",
+            "nostr": "Enter the list of Nostr relays", "Preferences": "Language", "WalletDetails": "Derivation prefix",
+            "BalanceDetails": "Total", "NetworkOverview": "Server:",
+        }
+        for setting in ("argentum", "segwit", "lightning"):
+            for page, text in pages.items():
+                with self.subTest(setting=setting, page=page):
+                    seen = self.seen[setting][page]
+                    self.assertTrue(any(text in t for t in seen), seen)
+                    # the last three: the highest fee of a Lightning payment and its slider, trampoline "enabled"
+                    named = [t for t in seen if re.search("lightning|channel|trampoline|onchain|lnurl|swap|% *<.b> of payment|<slider>|^enabled$", t, re.I)]
+                    self.assertEqual(setting == "lightning" and page != "payment", bool(named), named)
+
+    def test_wizard_offers_no_segwit(self):
+        legacy, segwit = (self.seen[setting] for setting in ("argentum", "segwit"))
+        for seen, two_factors, seed_type in ((legacy, False, "standard"), (segwit, True, "segwit")):
+            self.assertIn("Multi-signature wallet", seen["wallet type"])
+            self.assertEqual(two_factors, "Wallet with two-factor authentication" in seen["wallet type"])
+            self.assertEqual(seed_type, seen["wallet type, chosen"]["seed_type"])
+
+        def offered(seen, page):
+            return [t for t in seen[page] if re.search(r"\((p2|p2w).*\)", t)]
+        self.assertEqual(["legacy (p2pkh)"], offered(legacy, "one key"))
+        self.assertEqual(["legacy multisig (p2sh)"], offered(legacy, "several keys"))
+        self.assertEqual((3, 3), (len(offered(segwit, "one key")), len(offered(segwit, "several keys"))))
+        # what the wizard goes on with: a hidden button must not be the chosen one. 45: argentum's number in BIP 44
+        for seen, page, script, path in (
+                (legacy, "one key", "p2pkh", "m/44'/45'/0'"),
+                (legacy, "several keys", "p2sh", "m/45'/0"),
+                (segwit, "one key", "p2wpkh", "m/84'/45'/0'"),
+                (segwit, "several keys", "p2wsh", "m/48'/45'/0'/2'")):
+            chosen = seen[page + ", chosen"]
+            self.assertEqual((script, path), (chosen["script_type"], chosen["derivation_path"]))
+
+    def test_no_fee_choice(self):
+        for setting, choice in (("argentum", False), ("fees", True)):
+            seen = self.seen[setting]
+            with self.subTest(setting=setting):
+                self.assertIn("Fee rate", seen["payment"])
+                self.assertEqual([choice, choice], [t in seen["payment"] for t in ("Target", "<slider>")])
+                self.assertEqual(choice, "Mempool fees" in seen["NetworkOverview"])
+
+    def test_warning_box(self):
+        def shown(setting, page):
+            seen = self.seen[setting][page]
+            return "Warning" in seen, any("cannot follow the chain" in t and "libargpow is missing" in t for t in seen)
+        self.assertEqual((False, False), shown("argentum", "start"))
+        self.assertEqual((False, False), shown("argentum", "NetworkOverview"))
+        self.assertEqual((True, True), shown("library", "start"))  # found before the window opened
+        self.assertEqual((False, True), shown("library", "NetworkOverview"))  # on the page itself, without the title of the box
+        self.assertEqual((True, True), shown("argentum", "library gone"))  # found while it is open
+        self.assertEqual((False, True), shown("argentum", "library gone, network page"))
 
 
 class TestLore(argentumTestCase):
