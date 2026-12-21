@@ -15,6 +15,7 @@ import re
 import struct
 import subprocess
 import time
+import unittest
 import urllib.parse
 import sys
 from types import SimpleNamespace
