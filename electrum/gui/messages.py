@@ -1,7 +1,19 @@
 import textwrap
 
+from electrum import bitcoin, constants
 from electrum.i18n import _
 from electrum.submarine_swaps import MIN_FINAL_CLTV_DELTA_FOR_CLIENT
+
+
+def private_key_examples() -> list[tuple[str, str, str]]:
+    """argentum: (script type, private key, address), shortened, for the script types this network accepts"""
+    examples = []
+    for script_type in bitcoin.PUBKEYHASH_SCRIPT_TYPES:
+        if constants.net.SEGWIT_ENABLED or not bitcoin.is_segwit_script_type(script_type):
+            key = bitcoin.serialize_privkey(b"\1" * 32, True, script_type)
+            address = bitcoin.address_from_private_key(key)
+            examples.append((script_type, key.split(":")[1][:12] + "...", address[:9] + "..."))
+    return examples
 
 
 def to_rtf(msg):

@@ -3086,7 +3086,7 @@ class TestOutsideServices(argentumTestCase):
 
 
 class TestLeftoversOfBitcoin(argentumTestCase):
-    """Two places that upstream wrote for Bitcoin only."""
+    """Places that upstream wrote for Bitcoin only."""
 
     async def test_no_hint_to_switch_on_exchange_rates(self):
         # there are none for argentum, so switching the setting on changes nothing
@@ -3183,6 +3183,29 @@ class TestLeftoversOfBitcoin(argentumTestCase):
                 request.get_address.return_value = None
                 request.get_amount_sat.return_value = 1000
                 self.assertEqual(f"{scheme}:?lightning=lnxyz", Request.get_bip21_URI(request, lightning_invoice="lnxyz"))
+
+    def test_help_for_private_keys(self):
+        # the examples name only script types this network accepts, with its own prefixes. Real: the texts of both guis
+        try:
+            from electrum.gui.qml.qeconfig import QEConfig
+            from electrum.gui.qt.wizard.wallet import wif_help_text
+        except ImportError as e:
+            self.skipTest(f"needs both guis: {e!r}")
+        segwit = type("SegwitOn", (constants.argentumMainnet,), {"SEGWIT_ENABLED": True})
+        for net, start_of_key, types in (  # expected starts: from the prefix bytes of each network
+                (constants.argentumMainnet, "P", {"p2pkh": "A"}),
+                (segwit, "P", {"p2pkh": "A", "p2wpkh": "ag1", "p2wpkh-p2sh": "3"}),
+                (constants.BitcoinMainnet, "K", {"p2pkh": "1", "p2wpkh": "bc1", "p2wpkh-p2sh": "3"})):
+            net.set_as_network()
+            phone = re.sub("</?b>", "", QEConfig.privateKeyExamples(None)).split("<br/>")
+            desktop = wif_help_text().split("\n")[3:]
+            for name, lines in (("phone", phone), ("desktop", desktop)):
+                with self.subTest(net=net.__name__, gui=name):
+                    found = [re.fullmatch(r"([\w-]+):(\w+)\.\.\.\s+-> (\w+)\.\.\.", line).groups() for line in lines]
+                    self.assertEqual(list(types), [script_type for script_type, key, address in found])
+                    for script_type, key, address in found:
+                        self.assertTrue(key.startswith(start_of_key), key)
+                        self.assertTrue(address.startswith(types[script_type]), address)
 
 
 class TestNoLightning(argentumTestCase):
@@ -3453,6 +3476,9 @@ class TestPhonePages(argentumTestCase):
                 found.append("<slider>")
             return sum((texts(child) for child in item.childItems()), found)
 
+        def every(item):
+            return sum((every(child) for child in item.childItems()), [item])
+
         def look(name, item):
             wait()
             seen[name] = sorted(set(texts(item)))
@@ -3474,6 +3500,12 @@ class TestPhonePages(argentumTestCase):
                 js("open()", dialog)
                 look(name, js("contentItem.parent", dialog))
                 js("close()", dialog)
+            sweep = js("Qt.createComponent('SweepDialog.qml').createObject(app)", main)
+            js("open()", sweep)
+            wait()
+            js("clicked()", next(i for i in every(js("contentItem", sweep)) if isinstance(i.property("helptext"), str)))
+            look("help for private keys", window.contentItem())
+            js("close()", sweep)
             for page in ("Preferences", "WalletDetails", "BalanceDetails", "NetworkOverview"):
                 js(f"stack.push(Qt.resolvedUrl('{page}.qml'), {{}}, 0)")
                 look(page, js("stack.currentItem"))
@@ -3563,6 +3595,11 @@ class TestPhonePages(argentumTestCase):
                 self.assertIn("Fee rate", seen["payment"])
                 self.assertEqual([choice, choice], [t in seen["payment"] for t in ("Target", "<slider>")])
                 self.assertEqual(choice, "Mempool fees" in seen["NetworkOverview"])
+
+    def test_help_for_private_keys(self):
+        for setting, script_types in (("argentum", ["p2pkh"]), ("segwit", ["p2pkh", "p2wpkh", "p2wpkh-p2sh"])):
+            text, = [t for t in self.seen[setting]["help for private keys"] if "WIF" in t]
+            self.assertEqual(script_types, re.findall(r"<b>([^<]*)</b>:P[^<]* -> \w", text))
 
     def test_warning_box(self):
         def shown(setting, page):

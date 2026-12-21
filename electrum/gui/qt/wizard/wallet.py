@@ -27,6 +27,7 @@ from electrum.wallet_db import WalletDB
 from electrum.wizard import NewWalletWizard, KeystoreWizard, WizardViewState
 
 from electrum.gui.common_qt.util import ignore_if_destroyed
+from electrum.gui.messages import private_key_examples
 from electrum.gui.qt.bip39_recovery_dialog import Bip39RecoveryDialog
 from electrum.gui.qt.password_dialog import PasswordLayout, PW_NEW, MSG_ENTER_PASSWORD, PasswordLayoutForHW
 from electrum.gui.qt.seed_dialog import SeedWidget, MSG_PASSPHRASE_WARN_ISSUE4566, KeysWidget
@@ -39,11 +40,12 @@ if TYPE_CHECKING:
     from electrum.plugin import Plugins, DeviceInfo
     from electrum.gui.qt import QElectrumApplication
 
-WIF_HELP_TEXT = (_('WIF keys are typed in argentarium, based on script type.') + '\n\n' +
-                 _('A few examples') + ':\n' +
-                 'p2pkh:KxZcY47uGp9a...       \t-> 1DckmggQM...\n' +
-                 'p2wpkh-p2sh:KxZcY47uGp9a... \t-> 3NhNeZQXF...\n' +
-                 'p2wpkh:KxZcY47uGp9a...      \t-> bc1q3fjfk...')
+
+def wif_help_text() -> str:
+    return (_('WIF keys are typed in argentarium, based on script type.') + '\n\n' +
+            _('For example') + ':\n' +
+            '\n'.join(f"{f'{script_type}:{key}':<28}\t-> {address}" for script_type, key, address in private_key_examples()))
+
 
 MSG_HW_STORAGE_ENCRYPTION = _("Set wallet file encryption.") + '\n'\
                           + _("Your wallet file does not contain secrets, mostly just metadata. ") \
@@ -974,7 +976,7 @@ class WCImport(WalletWizardComponent):
         label = WWLabel(message)
         label.setMinimumWidth(400)
         header_layout.addWidget(label)
-        header_layout.addWidget(InfoButton(WIF_HELP_TEXT), alignment=Qt.AlignmentFlag.AlignRight)
+        header_layout.addWidget(InfoButton(wif_help_text()), alignment=Qt.AlignmentFlag.AlignRight)
 
         def is_valid(x) -> bool:
             return keystore.is_address_list(x) or keystore.is_private_key_list(x, raise_on_error=True)

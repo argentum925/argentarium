@@ -45,6 +45,10 @@ class QEConfig(AuthMixin, QObject):
     def getTranslatedMessage(self, key) -> str:
         return getattr(messages, key)
 
+    @pyqtSlot(result=str)
+    def privateKeyExamples(self) -> str:
+        return '<br/>'.join(f'<b>{script_type}</b>:{key} -> {address}' for script_type, key, address in messages.private_key_examples())
+
     languageChanged = pyqtSignal()
     @pyqtProperty(str, notify=languageChanged)
     def language(self):
