@@ -106,9 +106,7 @@ class Exception_Window(BaseCrashReporter, QWidget, MessageBoxMixin, Logger):
 
     def send_report(self):
         def on_success(response: CrashReportResponse):
-            text = response.text
-            if response.url:
-                text += f" You can track further progress on <a href='{response.url}'>GitHub</a>."
+            text = response.as_html()  # argentum: also for a new issue that the user still has to submit
             self.show_message(parent=self,
                               title=_("Crash report"),
                               msg=text,

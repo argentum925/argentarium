@@ -419,9 +419,7 @@ class QEAppController(BaseCrashReporter, QObject):
                                         _("Please report this issue manually") +
                                         f' <a href="{constants.GIT_REPO_ISSUES_URL}">on GitHub</a>.')
             else:
-                text = response.text
-                if response.url:
-                    text += f" You can track further progress on <a href='{response.url}'>GitHub</a>."
+                text = response.as_html()  # argentum: also for a new issue that the user still has to submit
                 self.sendingBugreportSuccess.emit(text)
 
         self.sendingBugreport.emit()

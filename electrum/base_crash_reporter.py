@@ -20,11 +20,13 @@
 # CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 import asyncio
+import html
 import json
 import locale
 import traceback
 import sys
 import queue
+import urllib.parse
 from typing import TYPE_CHECKING, NamedTuple, Optional, TypedDict
 from types import TracebackType
 
@@ -49,6 +51,15 @@ class CrashReportResponse(NamedTuple):
     status: Optional[str]
     text: str
     url: Optional[str]
+
+    def as_html(self) -> str:
+        # argentum: the text both crash windows show; "new_issue" is a report the user still has to submit on GitHub
+        if self.status == "new_issue":
+            return f"{self.text} <a href='{html.escape(self.url)}'>{_('Open it on GitHub')}</a>."
+        text = self.text
+        if self.url:
+            text += f" You can track further progress on <a href='{self.url}'>GitHub</a>."
+        return text
 
 
 class BaseCrashReporter(Logger):
@@ -102,7 +113,9 @@ class BaseCrashReporter(Logger):
             #   please consider that upstream Electrum does NOT want to receive automated crash reports
             #   from your users.  You should set up your own crash report server,
             #   and change `BaseCrashReporter.report_server` accordingly, or just disable reporting.
-            raise Exception(_("Missing report URL."))
+            # argentum: there is no report server of ours. The user gets a link to a new issue on our GitHub instead, filled
+            # in. The wallet sends nothing, but the report is part of the link: GitHub gets it when the link is opened.
+            return self._new_issue_on_github()
         report = self.get_traceback_info(*self.exc_args)
         report.update(self.get_additional_info())
         report = json.dumps(report)
@@ -126,6 +139,29 @@ class BaseCrashReporter(Logger):
             text=_("Thanks for reporting this issue!"),
         )
         return ret
+
+    MAX_LINK_LENGTH = 8000  # argentum: browsers and GitHub cut longer links
+
+    def _new_issue_on_github(self) -> CrashReportResponse:
+        """argentum: a link to a new issue on our GitHub, with the report in it. A long traceback keeps its start and end."""
+        info = self.get_additional_info()
+        trace = self._get_traceback_str_to_display()
+        description = (self.get_user_description() or "")[:1000]
+        for keep in (None, 3000, 1500, 600, 200):
+            shown = trace if keep is None or len(trace) <= 2 * keep else trace[:keep] + "\n[...]\n" + trace[-keep:]
+            body = self.issue_template.format(**dict(info, traceback=html.escape(shown)))
+            if description:
+                body = description + "\n\n" + body
+            query = urllib.parse.urlencode({"title": f"Crash: {self.exc_args[0].__name__}", "body": body})
+            url = constants.GIT_REPO_ISSUES_URL.rstrip("/") + "/new?" + query
+            if len(url) <= self.MAX_LINK_LENGTH:
+                break
+        return CrashReportResponse(
+            status="new_issue",
+            url=url,
+            text=_("Opening the link gives your report to GitHub, through your browser and not through the proxy of this wallet. "
+                   "It becomes public when you submit it there, for which you need a GitHub account."),
+        )
 
     async def do_post(self, proxy: 'ProxySettings', url, data) -> str:
         async with make_aiohttp_session(proxy) as session:

@@ -15,6 +15,7 @@ import re
 import struct
 import subprocess
 import time
+import urllib.parse
 import sys
 from types import SimpleNamespace
 from typing import Optional, Tuple
@@ -2931,6 +2932,65 @@ class TestWarnings(argentumTestCase):
 
 class TestOutsideServices(argentumTestCase):
     """Nothing may reach a service for Bitcoin: it would get argentum data, or give a Bitcoin address."""
+
+    def crash_report(self, description="what I did", *, earlier=""):
+        """Real: BaseCrashReporter.send_report. Stand-ins: the crash window (a subclass with the user's text and the wallet
+        type), and the posting of a report, which is recorded instead of sent."""
+        class Window(BaseCrashReporter):
+            def get_user_description(self):
+                return description
+
+            def get_wallet_type(self):
+                return "standard"
+        def fail():  # earlier: the text of an error raised before, which makes the traceback long; the error stays last
+            try:
+                if earlier:
+                    raise KeyError(earlier)
+            finally:
+                raise ValueError("boom")
+        try:
+            fail()
+        except ValueError as e:
+            window = Window(type(e), e, e.__traceback__)
+        posted = []
+
+        def post(proxy, url, data):
+            posted.append(url)
+        sent = SimpleNamespace(result=lambda timeout: '{"status": "reported"}')
+        with mock.patch.object(window, "do_post", post), \
+                mock.patch("electrum.base_crash_reporter.asyncio.run_coroutine_threadsafe", lambda coro, loop: sent):
+            response = window.send_report(None, None)
+        return response, posted
+
+    def test_crash_report_opens_a_new_issue_on_our_github(self):
+        # Electrum asks forks not to send to its server, and refused to send at all. Now the user gets the report as a new
+        # issue on our GitHub. The wallet sends nothing, but the report is in the link: GitHub gets it when the link is opened,
+        # through the browser. The text has to say so before the link.
+        response, posted = self.crash_report()
+        self.assertEqual([], posted)
+        self.assertTrue(response.url.startswith(constants.GIT_REPO_ISSUES_URL + "/new?"))
+        body = urllib.parse.parse_qs(urllib.parse.urlparse(response.url).query)["body"][0]
+        self.assertIn("what I did", body)
+        self.assertIn("ValueError: boom", body)
+        shown = response.as_html()
+        self.assertIn(response.url.replace("&", "&amp;"), shown)
+        for told in ("Opening the link gives your report to GitHub", "not through the proxy of this wallet", "becomes public when you submit it"):
+            self.assertIn(told, shown[:shown.index("<a ")])
+        long, posted = self.crash_report("x" * 50_000, earlier="y" * 50_000)  # a link longer than about 8,000 characters is cut
+        self.assertEqual([], posted)
+        self.assertLessEqual(len(long.url), 8000)
+        body = urllib.parse.parse_qs(urllib.parse.urlparse(long.url).query)["body"][0]
+        self.assertIn("[...]", body)  # cut in the middle: the start of the traceback and the error at its end stay
+        self.assertIn("Traceback (most recent call last)", body)
+        self.assertIn("ValueError: boom", body)
+        with mock.patch.object(constants, "GIT_REPO_URL", "https://github.com/spesmilo/electrum"):  # control: Electrum itself
+            constants.BitcoinMainnet.set_as_network()
+            try:
+                response, posted = self.crash_report()
+            finally:
+                self.NET.set_as_network()
+        self.assertEqual(["https://crashhub.electrum.org/crash.json"], posted)
+        self.assertEqual("reported", response.status)
 
     async def test_openalias_gives_no_bitcoin_address(self):
         # a Bitcoin P2SH address is also a valid argentum address
