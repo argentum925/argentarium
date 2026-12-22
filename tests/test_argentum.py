@@ -535,6 +535,96 @@ class TestFees(argentumTestCase):
                 window.add_tx_stats(QVBoxLayout(window))
                 self.assertEqual(shown, not window.rbf_label.isHidden())
 
+    def test_payment_from_the_desktop_window(self):
+        # the real window, payment window and wallet, offline, in a process of its own. Stand-in: a hand that opens every tab
+        # of the payment window and presses its button
+        code = """if 1:
+            import os, sys, threading
+            try:
+                from PyQt6.QtWidgets import QDialog, QMessageBox
+                from electrum.gui.qt import ElectrumGui
+                from electrum.gui.qt.confirm_tx_dialog import TxEditor
+            except ImportError as e:
+                sys.exit(f"no desktop gui: {e!r}")
+            from electrum import bitcoin, constants, util
+            from electrum.address_synchronizer import TX_HEIGHT_UNCONFIRMED
+            from electrum.daemon import Daemon
+            from electrum.plugin import Plugins
+            from electrum.simple_config import SimpleConfig
+            from electrum.transaction import PartialTxOutput, Transaction
+            from electrum.wallet import restore_wallet_from_text
+            threading.Timer(50, os._exit, (2,)).start()  # a question box would wait for an answer
+            folder, button = sys.argv[1:]
+            util.create_and_start_event_loop()
+            config = SimpleConfig({"electrum_path": folder, "offline": True, "cmd": "gui"})
+            config.WALLET_SPEND_CONFIRMED_ONLY = False
+            gui = ElectrumGui(config=config, daemon=Daemon(config, listen_jsonrpc=False), plugins=Plugins(config, "qt"))
+            from electrum import mnemonic
+            seed = mnemonic.Mnemonic("en").make_seed(seed_type="standard")
+            wallet = restore_wallet_from_text(seed, path=os.path.join(folder, "wallet"), config=config, gap_limit=2)["wallet"]
+            script = bitcoin.address_to_script(wallet.get_receiving_addresses()[0])
+            wallet.adb.receive_tx_callback(Transaction("01000000" "01" + "22" * 32 + "00000000" "00" "ffffffff" "01"
+                + (200_000_000).to_bytes(8, "little").hex() + f"{len(script):02x}" + script.hex() + "00000000"), tx_height=TX_HEIGHT_UNCONFIRMED)
+            window = gui._create_window_for_wallet(wallet)
+            sys.excepthook = lambda *args: (sys.__excepthook__(*args), sys.stderr.flush(), os._exit(1))
+            def hand(dialog):
+                if isinstance(dialog, QMessageBox):
+                    print("message", dialog.text())
+                    return QMessageBox.StandardButton.Ok
+                assert isinstance(dialog, TxEditor), dialog
+                dialog.update()
+                for i in list(range(dialog.tab_widget.count())) + [0]:
+                    dialog.tab_widget.setCurrentIndex(i)
+                    dialog.on_tab_changed(i)
+                print("error", repr(dialog.error), "pay", dialog.ok_button.isEnabled(), "preview", dialog.preview_button.isEnabled())
+                (dialog.ok_button if button == "pay" else dialog.preview_button).click()
+                return dialog.result()
+            QDialog.exec = QMessageBox.exec = hand
+            show = window.show_transaction
+            window.show_transaction = lambda tx, **kwargs: (show(tx, **kwargs), results.append(tx))
+            broadcast = window.broadcast_or_show
+            window.broadcast_or_show = lambda tx, **kwargs: (results.append(tx), broadcast(tx, **kwargs))
+            address = bitcoin.pubkey_to_address("p2pkh", "02" * 33)
+            for amount in (50_000_000, "!"):
+                results = []
+                window.send_tab.pay_onchain_dialog([PartialTxOutput.from_address_and_value(address, amount)])
+                while not results:  # it signs in a thread
+                    gui.app.processEvents()
+                tx = results[0]
+                paid = [o.value for o in tx.outputs() if o.address == address]
+                print("signed", tx.is_complete(), "outputs", len(tx.outputs()), "paid", paid, "fee", tx.get_fee(),
+                      "in", tx.input_value(), "out", tx.output_value())
+            sys.stdout.flush()
+            os._exit(0)
+        """
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for button in ("pay", "preview"):
+            folder = os.path.join(self.unittest_base_path, button)
+            os.mkdir(folder)
+            r = subprocess.run([sys.executable, "-B", "-c", code, folder, button], cwd=root, capture_output=True, text=True, timeout=60,
+                               env=dict(os.environ, QT_QPA_PLATFORM="offscreen"))
+            if "no desktop gui" in r.stderr:
+                self.skipTest(r.stderr)
+            with self.subTest(button=button):
+                self.assertEqual(0, r.returncode, r.stderr[-2000:])
+                done, offline = button == "pay", "message You can't broadcast a transaction without a live network connection."
+                want = ["error '' pay True preview True", offline,
+                        f"signed {done} outputs 2 paid [50000000] fee 45200 in 200000000 out 199954800",  # 226 bytes, 200 sat each
+                        "error '' pay True preview True", offline,
+                        f"signed {done} outputs 1 paid [199961600] fee 38400 in 200000000 out 199961600"]
+                self.assertEqual([line for line in want if done or line != offline], r.stdout.splitlines()[-(6 if done else 4):])
+
+    def test_dummy_output_is_found_where_segwit_is_active(self):
+        # only a network without SegWit has no dummy outputs; elsewhere the payment window must notice them
+        for net, segwit in ((constants.argentumMainnet, False), (constants.BitcoinMainnet, True)):
+            net.set_as_network()
+            with self.subTest(net=net.NET_NAME):
+                self.assertEqual(segwit, net.SEGWIT_ENABLED)
+                script = bitcoin.address_to_script(bitcoin.DummyAddress.SWAP) if segwit else bytes.fromhex("6a")
+                tx = PartialTransaction.from_io([], [PartialTxOutput(scriptpubkey=script, value=1000)], BIP69_sort=False)
+                found = tx.get_dummy_output(bitcoin.DummyAddress.SWAP)
+                self.assertEqual(1000 if segwit else None, found and found.value)
+
     async def test_speeding_up_a_payment_with_a_child(self):
         # the only way on argentum: the miner looks at the fee of a tx together with its unconfirmed parents
         wallet, tx, outputs = await self._sent_payment()

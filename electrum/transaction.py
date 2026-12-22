@@ -2488,6 +2488,8 @@ class PartialTransaction(Transaction):
         return len(self.get_change_outputs()) > 0
 
     def get_dummy_output(self, dummy_addr: str) -> Optional['PartialTxOutput']:
+        if not constants.net.SEGWIT_ENABLED:
+            return None  # argentum: Electrum's placeholder for Lightning swaps is a SegWit address, which we do not have yet
         idxs = self.get_output_idxs_from_address(dummy_addr)
         if not idxs:
             return None
