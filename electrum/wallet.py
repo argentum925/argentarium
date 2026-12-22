@@ -1039,7 +1039,8 @@ class Abstract_Wallet(ABC, Logger, EventListener):
                                     and not all([self.is_mine(txout.address) for txout in tx.outputs()]))
                     try:
                         self.cpfp(tx, 0)
-                        can_cpfp = True
+                        # argentum: every payment pays the same fee and blocks have room, so a higher fee gains nothing
+                        can_cpfp = constants.net.FLAT_FEERATE is None
                     except Exception:
                         can_cpfp = False
                 else:

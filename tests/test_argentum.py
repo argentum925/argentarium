@@ -537,11 +537,11 @@ class TestFees(argentumTestCase):
 
     def test_payment_from_the_desktop_window(self):
         # the real window, payment window and wallet, offline, in a process of its own. Stand-in: a hand that opens every tab
-        # of the payment window and presses its button
+        # of the payment window and presses its button, and then opens the menu of the history
         code = """if 1:
             import os, sys, threading
             try:
-                from PyQt6.QtWidgets import QDialog, QMessageBox
+                from PyQt6.QtWidgets import QDialog, QMenu, QMessageBox
                 from electrum.gui.qt import ElectrumGui
                 from electrum.gui.qt.confirm_tx_dialog import TxEditor
             except ImportError as e:
@@ -577,6 +577,7 @@ class TestFees(argentumTestCase):
                     dialog.tab_widget.setCurrentIndex(i)
                     dialog.on_tab_changed(i)
                 print("error", repr(dialog.error), "pay", dialog.ok_button.isEnabled(), "preview", dialog.preview_button.isEnabled())
+                assert "bump the fee" not in " ".join(dialog.get_messages()), dialog.get_messages()
                 (dialog.ok_button if button == "pay" else dialog.preview_button).click()
                 return dialog.result()
             QDialog.exec = QMessageBox.exec = hand
@@ -594,6 +595,14 @@ class TestFees(argentumTestCase):
                 paid = [o.value for o in tx.outputs() if o.address == address]
                 print("signed", tx.is_complete(), "outputs", len(tx.outputs()), "paid", paid, "fee", tx.get_fee(),
                       "in", tx.input_value(), "out", tx.output_value())
+            history, menus = window.history_list, []
+            QMenu.exec = lambda menu, *args: menus.append([action.text() for action in menu.actions()])
+            window.tabs.setCurrentWidget(window.history_tab)
+            history.hm.refresh("test")
+            gui.app.processEvents()
+            history.create_menu(history.visualRect(history.model().index(0, 0)).center())  # the coins that came in, unconfirmed
+            assert len(menus) == 1 and "Details" in menus[0], menus
+            print("menu", [text for text in menus[0] if text in ("Child pays for parent", "Increase fee", "Cancel (double-spend)")])
             sys.stdout.flush()
             os._exit(0)
         """
@@ -611,8 +620,9 @@ class TestFees(argentumTestCase):
                 want = ["error '' pay True preview True", offline,
                         f"signed {done} outputs 2 paid [50000000] fee 45200 in 200000000 out 199954800",  # 226 bytes, 200 sat each
                         "error '' pay True preview True", offline,
-                        f"signed {done} outputs 1 paid [199961600] fee 38400 in 200000000 out 199961600"]
-                self.assertEqual([line for line in want if done or line != offline], r.stdout.splitlines()[-(6 if done else 4):])
+                        f"signed {done} outputs 1 paid [199961600] fee 38400 in 200000000 out 199961600",
+                        "menu []"]  # nothing to raise the fee or to replace the payment
+                self.assertEqual([line for line in want if done or line != offline], r.stdout.splitlines()[-(7 if done else 5):])
 
     def test_dummy_output_is_found_where_segwit_is_active(self):
         # only a network without SegWit has no dummy outputs; elsewhere the payment window must notice them
@@ -625,10 +635,46 @@ class TestFees(argentumTestCase):
                 found = tx.get_dummy_output(bitcoin.DummyAddress.SWAP)
                 self.assertEqual(1000 if segwit else None, found and found.value)
 
-    async def test_speeding_up_a_payment_with_a_child(self):
-        # the only way on argentum: the miner looks at the fee of a tx together with its unconfirmed parents
+    async def test_no_button_to_raise_the_fee_of_a_payment(self):
+        # the wallet decides for the desktop and the phone. The desktop's menu: test_payment_from_the_desktop_window
+        try:
+            from electrum.gui.qml.qeconfig import QEConfig
+            from electrum.gui.qml.qetxdetails import QETxDetails
+            from electrum.gui.qml.qewallet import QEWallet
+        except ImportError as e:
+            self.skipTest(f"needs the phone gui: {e!r}")
+        for net, offered in ((constants.argentumMainnet, False), (constants.argentumTestnet, False),
+                             (constants.argentumRegtest, False), (constants.BitcoinMainnet, True)):
+            net.set_as_network()
+            wallet, tx, outputs = await self._sent_payment()
+            with self.subTest(net=net.NET_NAME):
+                self.assertEqual(offered, wallet.get_tx_info(Transaction(tx.serialize())).can_cpfp)
+                with mock.patch.object(QEConfig, "instance", None):  # QEConfig allows one: leave none behind for other tests
+                    config = QEConfig(wallet.config)
+                    page = QETxDetails()
+                    page.wallet = QEWallet(wallet)
+                    page.txid = tx.txid()
+                self.assertTrue(page.inMempool)
+                self.assertEqual(offered, page.canBump or page.canCpfp)  # the "Bump fee..." button in TxDetails.qml
+
+    def test_warning_about_a_low_fee_where_fees_can_be_chosen(self):
+        # Real: the texts of the payment window. Stand-in: a payment without change
+        try:
+            from electrum.gui.qt.confirm_tx_dialog import TxEditor
+        except ImportError as e:
+            self.skipTest(f"needs the desktop gui: {e!r}")
+        output = SimpleNamespace(is_change=False, is_mine=False)
+        window = mock.Mock(no_dynfee_estimates=False, tx=mock.Mock(**{"get_fee.return_value": 38400, "inputs.return_value": [], "outputs.return_value": [output]}))
+        window.wallet.get_tx_fee_warning.return_value = window.wallet.tx_keeps_ln_utxo_reserve.return_value = None
+        window.send_change_to_lightning_available.return_value = window.is_batching.return_value = False
+        for net, shown in ((constants.argentumMainnet, False), (constants.BitcoinMainnet, True)):
+            net.set_as_network()
+            with self.subTest(net=net.NET_NAME):
+                self.assertEqual(shown, any("bump the fee" in text for text in TxEditor.get_messages(window)))
+
+    async def test_child_payment_is_kept_in_the_wallet_code(self):
+        # no button offers it where the fee is flat, but a child can still pay more for its unconfirmed parent
         wallet, tx, outputs = await self._sent_payment()
-        self.assertTrue(wallet.get_tx_info(Transaction(tx.serialize())).can_cpfp)
         child = wallet.cpfp(tx, 1_000_000)
         wallet.sign_transaction(child, password=None)
         self.assertTrue(child.is_complete())

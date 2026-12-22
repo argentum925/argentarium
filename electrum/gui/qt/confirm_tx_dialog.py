@@ -707,7 +707,7 @@ class TxEditor(WindowModalDialog, SubmarineSwapMixin, Logger):
             messages.append(_('This transaction has {} change outputs.'.format(num_change)))
         # warn if there is no ismine output, as it might be problematic to RBF the tx later.
         # (though RBF is still possible by adding new inputs, if the wallet has more utxos)
-        if num_ismine == 0:
+        if num_ismine == 0 and constants.net.FLAT_FEERATE is None:  # argentum: with one flat fee there is nothing to choose
             messages.append(_('Make sure you pay enough mining fees; you will not be able to bump the fee later.'))
 
         # TODO: warn if we send change back to input address
