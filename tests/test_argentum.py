@@ -38,8 +38,8 @@ from electrum.blockchain import Blockchain, BlockchainManager, InvalidHeader, de
 from electrum.crypto import sha256d
 from electrum.commands import Commands
 from electrum.fee_policy import FeePolicy
-from electrum.interface import _to_basic_header, ChainResolutionMode, GracefulDisconnect, Interface, PaddedRSTransport, RequestCorrupted, ServerAddr
-from electrum.network import Network
+from electrum.interface import _to_basic_header, ChainResolutionMode, GracefulDisconnect, Interface, PaddedRSTransport, PREFERRED_NETWORK_PROTOCOL, RequestCorrupted, ServerAddr
+from electrum.network import filter_version, is_valid_host, is_valid_port, Network, pick_random_server
 from electrum.simple_config import SimpleConfig
 from electrum.synchronizer import Notifier
 from electrum.transaction import BCDataStream, PartialTransaction, PartialTxOutput, SerializationError, Transaction, TxInput, TxOutpoint, TxOutput, parse_output, script_GetOp
@@ -556,6 +556,17 @@ class TestCheckpoints(argentumTestCase):
         for block_hash, target in checkpoints:
             self.assertRegex(block_hash, "^[0-9a-f]{64}$")
             self.assertEqual(0, target)  # argentum has a difficulty for each algorithm, so there is none to store
+
+    def test_a_new_wallet_finds_a_server_in_the_list(self):
+        # a wrong version or port in the list raises no error: the wallet leaves the server out
+        servers = constants.net.DEFAULT_SERVERS
+        self.assertTrue(servers)
+        self.assertEqual(servers, filter_version(servers))
+        for host, ports in servers.items():
+            with self.subTest(host=host):
+                self.assertTrue(is_valid_host(host))
+                self.assertTrue(is_valid_port(ports["s"]))
+        self.assertIn(pick_random_server(allowed_protocols=[PREFERRED_NETWORK_PROTOCOL]).host, servers)
 
     def test_other_networks_do_not_take_the_lists_of_mainnet(self):
         # the networks are subclasses of each other, and the lists are cached on the class
