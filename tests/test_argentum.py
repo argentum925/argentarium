@@ -56,6 +56,9 @@ from . import ElectrumTestCase, test_network, test_wizard
 from .toyserver.toynetwork import ToyNetwork
 from .toyserver.toyserver import ToyServer, ToyServerSession
 
+# The window tests start Qt in this process. Without a screen, Qt would stop the whole process.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
 GENESIS_HEADER = bytes.fromhex(
     "0100000000000000000000000000000000000000000000000000000000000000"
     "00000000533dd487291ca9e65ac779726dfd7e3de1471bfb6112e6d428ebd390"
