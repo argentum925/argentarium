@@ -7,6 +7,7 @@ import importlib.util
 import json
 import logging
 import filecmp
+import html
 import pathlib
 import shutil
 import tempfile
@@ -3088,6 +3089,9 @@ class TestOutsideServices(argentumTestCase):
         """Real: BaseCrashReporter.send_report. Stand-ins: the crash window (a subclass with the user's text and the wallet
         type), and the posting of a report, which is recorded instead of sent."""
         class Window(BaseCrashReporter):
+            def _get_traceback_str_to_display(self):
+                return html.escape(super()._get_traceback_str_to_display())  # as both crash windows do
+
             def get_user_description(self):
                 return description
 
@@ -3123,8 +3127,8 @@ class TestOutsideServices(argentumTestCase):
         body = urllib.parse.parse_qs(urllib.parse.urlparse(response.url).query)["body"][0]
         self.assertIn("what I did", body)
         self.assertIn("ValueError: boom", body)
+        self.assertRegex(html.unescape(body), 'File ".*test_argentum.py", line')  # escaped once: GitHub shows it as text
         shown = response.as_html()
-        self.assertIn(response.url.replace("&", "&amp;"), shown)
         for told in ("Opening the link gives your report to GitHub", "not through the proxy of this wallet", "becomes public when you submit it"):
             self.assertIn(told, shown[:shown.index("<a ")])
         long, posted = self.crash_report("x" * 50_000, earlier="y" * 50_000)  # a link longer than about 8,000 characters is cut
@@ -3142,6 +3146,35 @@ class TestOutsideServices(argentumTestCase):
                 self.NET.set_as_network()
         self.assertEqual(["https://crashhub.electrum.org/crash.json"], posted)
         self.assertEqual("reported", response.status)
+
+    def test_a_click_opens_the_crash_report_with_its_text(self):
+        # Real: the message box of the crash window and Qt. Stand-in: a mouse that clicks all over the text
+        try:
+            from PyQt6.QtCore import QPoint, Qt
+            from PyQt6.QtTest import QTest
+            from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox
+            from electrum.gui.qt.util import custom_message_box
+        except ImportError as e:
+            self.skipTest(f"no desktop gui: {e!r}")
+        app = QApplication.instance() or QApplication([])
+        response, posted = self.crash_report()
+        opened = []
+
+        def click(box):
+            box.show()
+            app.processEvents()
+            label = next(label for label in box.findChildren(QLabel) if label.text() == response.as_html())
+            label.setOpenExternalLinks(False)  # no browser: the link comes to us
+            label.linkActivated.connect(opened.append)
+            for x in range(0, label.width(), 8):
+                for y in range(4, label.height(), 8):
+                    QTest.mouseClick(label, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
+            box.close()
+            return 0
+        with mock.patch.object(QMessageBox, "exec", click):
+            custom_message_box(icon=QMessageBox.Icon.Information, parent=None, title="Crash report", text=response.as_html(), rich_text=True)
+        self.assertEqual({response.url}, set(opened))
+        self.assertEqual({"title", "body"}, set(urllib.parse.parse_qs(urllib.parse.urlparse(opened[0]).query)))
 
     async def test_openalias_gives_no_bitcoin_address(self):
         # a Bitcoin P2SH address is also a valid argentum address

@@ -55,7 +55,8 @@ class CrashReportResponse(NamedTuple):
     def as_html(self) -> str:
         # argentum: the text both crash windows show; "new_issue" is a report the user still has to submit on GitHub
         if self.status == "new_issue":
-            return f"{self.text} <a href='{html.escape(self.url)}'>{_('Open it on GitHub')}</a>."
+            # the link is url-encoded, and Qt gives it to the browser as it stands here: "&amp;" would lose the report
+            return f"{self.text} <a href='{self.url}'>{_('Open it on GitHub')}</a>."
         text = self.text
         if self.url:
             text += f" You can track further progress on <a href='{self.url}'>GitHub</a>."
@@ -145,7 +146,7 @@ class BaseCrashReporter(Logger):
     def _new_issue_on_github(self) -> CrashReportResponse:
         """argentum: a link to a new issue on our GitHub, with the report in it. A long traceback keeps its start and end."""
         info = self.get_additional_info()
-        trace = self._get_traceback_str_to_display()
+        trace = self._get_traceback_str_to_send(*self.exc_args)
         description = (self.get_user_description() or "")[:1000]
         for keep in (None, 3000, 1500, 600, 200):
             shown = trace if keep is None or len(trace) <= 2 * keep else trace[:keep] + "\n[...]\n" + trace[-keep:]
