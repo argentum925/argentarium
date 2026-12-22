@@ -1301,6 +1301,11 @@ def icon_path(icon_basename: str):
     return resource_path('gui', 'icons', icon_basename)
 
 
+def app_icon_name() -> str:
+    """argentum fork: the app's logo for the theme in use (light: red disc, dark: dark disc)."""
+    return 'argentarium_dark.png' if ColorScheme.dark_scheme else 'electrum.png'
+
+
 def internal_plugin_icon_path(plugin_name, icon_basename: str):
     return resource_path('plugins', plugin_name, icon_basename)
 

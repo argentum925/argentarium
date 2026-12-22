@@ -78,7 +78,7 @@ from electrum.gui.common_qt.i18n import ElectrumTranslator
 from electrum.gui.common_qt.util import break_qt_network
 from electrum.gui.messages import TERMS_OF_USE_LATEST_VERSION
 
-from .util import (read_QIcon, ColorScheme, custom_message_box, MessageBoxMixin, WWLabel,
+from .util import (read_QIcon, app_icon_name, ColorScheme, custom_message_box, MessageBoxMixin, WWLabel,
                    set_windows_os_screenshot_protection_drm_flag)
 from .main_window import ElectrumWindow
 from .network_dialog import NetworkDialog
@@ -189,7 +189,6 @@ class ElectrumGui(BaseElectrumGui, Logger):
         self.app.installEventFilter(self.efilter_no_rich_text)
         # explicitly set 'AA_DontShowIconsInMenus' False so menu icons are shown on MacOS
         self.app.setAttribute(Qt.ApplicationAttribute.AA_DontShowIconsInMenus, on=False)
-        self.app.setWindowIcon(read_QIcon("electrum.png"))
         self.translator = ElectrumTranslator()
         self.app.installTranslator(self.translator)
         break_qt_network()
@@ -240,6 +239,7 @@ class ElectrumGui(BaseElectrumGui, Logger):
         # the OS/window manager/etc might set *a dark theme*.
         # Hence, try to choose colors accordingly:
         ColorScheme.update_from_widget(QWidget(), force_dark=use_dark_theme)
+        self.app.setWindowIcon(read_QIcon(app_icon_name()))
 
     def build_tray_menu(self):
         if not self.tray:

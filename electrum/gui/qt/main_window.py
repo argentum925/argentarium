@@ -84,7 +84,7 @@ from .qrcodewidget import QRDialog
 from .qrtextedit import ShowQRTextEdit, ScanQRTextEdit, ScanShowQRTextEdit
 from .transaction_dialog import show_transaction
 from .fee_slider import FeeSlider, FeeComboBox
-from .util import (read_QIcon, ColorScheme, text_dialog, icon_path, WaitingDialog,
+from .util import (read_QIcon, app_icon_name, ColorScheme, text_dialog, icon_path, WaitingDialog,
                    WindowModalDialog, HelpLabel, Buttons,
                    OkButton, InfoButton, WWLabel, CancelButton,
                    CloseButton, MessageBoxMixin, EnterButton, import_meta_gui, export_meta_gui,
@@ -254,7 +254,7 @@ class ElectrumWindow(QMainWindow, MessageBoxMixin, Logger, QtEventListener):
         if self.config.GUI_QT_WINDOW_IS_MAXIMIZED:
             self.showMaximized()
 
-        self.setWindowIcon(read_QIcon("electrum.png"))
+        self.setWindowIcon(read_QIcon(app_icon_name()))
         self.init_menubar()
 
         wrtabs = weakref.proxy(tabs)

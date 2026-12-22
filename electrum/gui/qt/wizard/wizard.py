@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (QDialog, QPushButton, QWidget, QLabel, QVBoxLayout,
 
 from electrum.i18n import _
 from electrum.logging import get_logger
-from electrum.gui.qt.util import Buttons, icon_path, MessageBoxMixin, WWLabel, ResizableStackedWidget, AbstractQWidget
+from electrum.gui.qt.util import Buttons, app_icon_name, icon_path, MessageBoxMixin, WWLabel, ResizableStackedWidget, AbstractQWidget
 
 if TYPE_CHECKING:
     from electrum.simple_config import SimpleConfig
@@ -111,7 +111,7 @@ class QEAbstractWizard(QDialog, MessageBoxMixin):
         self.setTabOrder(self.back_button, self.next_button)
 
         self.icon_filename = None
-        self.set_icon('electrum.png')
+        self.set_icon(app_icon_name())
 
         self.start_viewstate = start_viewstate
 
@@ -197,7 +197,7 @@ class QEAbstractWizard(QDialog, MessageBoxMixin):
         self.please_wait_l.setText(page.busy_msg if page.busy_msg else _("Please wait..."))
         self.error_msg.setText(str(page.error))
         self.error.setVisible(not page.busy and bool(page.error))
-        icon = page.params.get('icon', icon_path('electrum.png'))
+        icon = page.params.get('icon', icon_path(app_icon_name()))
         if icon:
             if icon != self.icon_filename:
                 self.set_icon(icon)

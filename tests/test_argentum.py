@@ -3879,6 +3879,56 @@ class TestNames(argentumTestCase):
                 self.assertEqual(has_paper, "&Bitcoin Paper" in actions)  # an argentum server does not have that tx
                 webopen.assert_called_once_with(constants.GIT_REPO_URL)
 
+    def test_app_icon_follows_the_theme(self):
+        # the real app, window and start assistant, in a process of its own: their icon is the file for the theme
+        code = """if 1:
+            import os, sys, threading
+            try:
+                from electrum.gui.qt import ElectrumGui, util as qt_util
+                from electrum.gui.qt.wizard.wallet import QENewWalletWizard
+            except ImportError as e:
+                sys.exit(f"no desktop gui: {e!r}")
+            from electrum import mnemonic, util
+            from electrum.daemon import Daemon
+            from electrum.plugin import Plugins
+            from electrum.simple_config import SimpleConfig
+            from electrum.wallet import restore_wallet_from_text
+            sys.excepthook = lambda *args: (sys.__excepthook__(*args), sys.stderr.flush(), os._exit(1))
+            threading.Timer(50, os._exit, (2,)).start()  # a question box would wait for an answer
+            folder, dark = sys.argv[1], sys.argv[2] == "dark"
+            util.create_and_start_event_loop()
+            config = SimpleConfig({"electrum_path": folder, "offline": True, "cmd": "gui"})
+            plugins = Plugins(config, "qt")
+            patch = qt_util.ColorScheme.update_from_widget
+            # stand-in for the package qdarkstyle, which may be missing: only the outcome, a dark theme
+            qt_util.ColorScheme.update_from_widget = staticmethod(lambda widget, force_dark=False: patch(widget, force_dark=dark))
+            gui = ElectrumGui(config=config, daemon=Daemon(config, listen_jsonrpc=False), plugins=plugins)
+            seed = mnemonic.Mnemonic("en").make_seed(seed_type="standard")
+            path = os.path.join(folder, "wallet")
+            window = gui._create_window_for_wallet(restore_wallet_from_text(seed, path=path, config=config, gap_limit=2)["wallet"])
+            wizard = QENewWalletWizard(config, gui.app, plugins, gui.daemon, os.path.join(folder, "new"))
+            picture = lambda icon: icon.pixmap(128, 128).toImage()
+            files = {name: picture(qt_util.read_QIcon(name)) for name in ("electrum.png", "argentarium_dark.png")}
+            for icon in (gui.app.windowIcon(), window.windowIcon()):
+                print([name for name, file in files.items() if file == picture(icon)])
+            print([os.path.basename(wizard.icon_filename)])
+            wizard.strt()  # its first page
+            print([os.path.basename(wizard.icon_filename)])
+            sys.stdout.flush()
+            os._exit(0)
+        """
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for theme, want in (("light", "electrum.png"), ("dark", "argentarium_dark.png")):
+            folder = os.path.join(self.unittest_base_path, theme)
+            os.mkdir(folder)
+            r = subprocess.run([sys.executable, "-B", "-c", code, folder, theme], cwd=root, capture_output=True, text=True, timeout=60,
+                               env=dict(os.environ, QT_QPA_PLATFORM="offscreen"))
+            if "no desktop gui" in r.stderr:
+                self.skipTest(r.stderr)
+            self.assertEqual(0, r.returncode, r.stderr[-2000:])
+            with self.subTest(theme=theme):
+                self.assertEqual([str([want])] * 4, r.stdout.splitlines()[-4:])
+
     def test_logo_of_the_first_page(self):
         # the red logo and name on a light background, the other look on a dark one, where red is hard to read
         try:
