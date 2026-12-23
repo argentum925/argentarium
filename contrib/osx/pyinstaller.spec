@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 
 PACKAGE_NAME='Electrum.app'
 PYPKG='electrum'
-MAIN_SCRIPT='run_electrum'
+MAIN_SCRIPT='run_argentarium'
 PROJECT_ROOT = os.path.abspath(".")
 ICONS_FILE=f"{PROJECT_ROOT}/{PYPKG}/gui/icons/electrum.icns"
 

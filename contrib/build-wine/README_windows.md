@@ -1,4 +1,4 @@
-# Running Electrum from source on Windows (development version)
+# Running argentarium from source on Windows (development version)
 
 ## Prerequisites
 
@@ -9,8 +9,8 @@
 
 ### 1. Check out the code from GitHub:
 ```
-> git clone https://github.com/spesmilo/electrum.git
-> cd electrum
+> git clone https://github.com/argentum925/argentarium.git
+> cd argentarium
 > git submodule update --init
 ```
 
@@ -27,7 +27,7 @@ electrum/__init__.py)
 
 [libsecp256k1](https://github.com/bitcoin-core/secp256k1) is a required dependency.
 This is a C library, which you need to compile yourself.
-Electrum needs a dll, named `libsecp256k1-0.dll` (or newer `libsecp256k1-*.dll`),
+argentarium needs a dll, named `libsecp256k1-0.dll` (or newer `libsecp256k1-*.dll`),
 placed into the inner `electrum/` folder.
 
 For Unix-like systems, the (`contrib/make_libsecp256k1.sh`) script does this for you,
@@ -61,6 +61,6 @@ for discussion)
 ### 3. Run electrum:
 
 ```
-> python3 ./run_electrum
+> python3 ./run_argentarium
 ```
 

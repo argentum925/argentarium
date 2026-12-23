@@ -1,9 +1,7 @@
 # Qml GUI
 
-The Qml GUI is used with Electrum on Android devices, since Electrum 4.4.
+The Qml GUI is used with argentarium on Android devices.
 To generate an APK file, follow these instructions.
-
-(note: older versions of Electrum for Android used the "kivy" GUI)
 
 ## Android binary with Docker
 
@@ -52,7 +50,7 @@ repository.
    You can use the `apkdiff.py` python script (written by the Signal developers) to compare
    the two binaries.
     ```
-    $ python3 contrib/android/apkdiff.py Electrum_apk_that_you_built.apk Electrum_apk_official_release.apk
+    $ python3 contrib/android/apkdiff.py argentarium_apk_that_you_built.apk argentarium_apk_official_release.apk
     ```
    This should output `APKs match!`.
 

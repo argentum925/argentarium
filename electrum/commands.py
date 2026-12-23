@@ -2494,7 +2494,7 @@ def add_network_options(parser):
         help="do not try to connect to onion servers")
     group.add_argument(
         "--skipmerklecheck", action="store_true", dest=SimpleConfig.NETWORK_SKIPMERKLECHECK.key(), default=None,
-        help="Tolerate invalid merkle proofs from Electrum server")
+        help="Tolerate invalid merkle proofs from the server")
 
 
 def add_global_options(parser, suppress=False):

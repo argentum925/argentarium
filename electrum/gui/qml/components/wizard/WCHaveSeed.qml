@@ -50,8 +50,8 @@ WizardComponent {
         var t = {
             'electrum': [
                 // not shown as electrum is the default seed type anyways and the name is self-explanatory
-                qsTr('Electrum seeds are the default seed type.'),
-                qsTr('If you are restoring from a seed previously created by Electrum, choose this option')
+                qsTr('argentarium seeds are the default seed type.'),
+                qsTr('If you are restoring from a seed previously created by argentarium, choose this option')
             ].join(' '),
             'bip39': [
                 qsTr('BIP39 seeds can be imported in argentarium, so that users can access funds locked in other wallets.'),
@@ -175,7 +175,7 @@ WizardComponent {
                 textRole: 'text'
                 valueRole: 'value'
                 model: [
-                    { text: 'Electrum', value: 'electrum' },
+                    { text: 'argentarium', value: 'electrum' },
                     { text: 'BIP39', value: 'bip39' }
                 ]
                 onActivated: {

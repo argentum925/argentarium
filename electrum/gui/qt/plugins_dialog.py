@@ -10,8 +10,7 @@ from electrum.gui import messages
 from electrum.logging import get_logger
 
 from .util import (WindowModalDialog, Buttons, CloseButton, WWLabel, insert_spaces, MessageBoxMixin,
-                   EnterButton, read_QIcon_from_bytes, IconLabel, RunCoroutineDialog, read_QIcon,
-                   webopen)
+                   EnterButton, read_QIcon_from_bytes, IconLabel, RunCoroutineDialog, read_QIcon)
 
 
 if TYPE_CHECKING:
@@ -204,11 +203,7 @@ class PluginsDialog(WindowModalDialog, MessageBoxMixin):
         add_button = QPushButton(_('Add'))
         add_button.setMinimumWidth(40)  # looks better on windows, no difference on linux
         add_button.clicked.connect(self.add_plugin_dialog)
-        website_button = QPushButton(read_QIcon('globe.png'), _('Help'))
-        website_button.setToolTip(_('Visit plugins website'))
-        website_button.clicked.connect(lambda: webopen('https://plugins.electrum.org/'))
         hbox = QHBoxLayout()
-        hbox.addWidget(website_button)
         hbox.addStretch(1)
         hbox.addWidget(add_button)
         hbox.addWidget(CloseButton(self))

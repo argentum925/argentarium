@@ -162,7 +162,7 @@ class QENewWalletWizard(NewWalletWizard, QEAbstractWizard, MessageBoxMixin):
 
     def run_split(self, wallet_path, split_data) -> None:
         msg = _(
-            "The wallet '{}' contains multiple accounts, which are no longer supported since Electrum 2.7.\n\n"
+            "The wallet '{}' contains multiple accounts, which are no longer supported.\n\n"
             "Do you want to split your wallet into multiple files?").format(wallet_path)
         if self.question(msg):
             file_list = WalletDB.split_accounts(wallet_path, split_data)

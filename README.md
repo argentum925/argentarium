@@ -10,12 +10,14 @@ Homepage: https://github.com/argentum925/argentarium
 ```
 
 [![Tests](https://github.com/argentum925/argentarium/actions/workflows/tests.yml/badge.svg?branch=master)](https://github.com/argentum925/argentarium/actions/workflows/tests.yml)
-[![Help translate Electrum online](https://d322cqt584bo4o.cloudfront.net/electrum/localized.svg)](https://crowdin.com/project/electrum)
 
 
 ## Getting started
 
-Electrum itself is pure Python, and so are most of the required dependencies,
+There is no official argentarium package on PyPI yet, so do not use `pip install argentarium`. The `pip` commands
+below install it from the source code: [get that first](#development-version-git-clone) and run them in its folder.
+
+argentarium itself is pure Python, and so are most of the required dependencies,
 but not everything. The following sections describe how to run from source, but here
 is a TL;DR:
 
@@ -47,7 +49,7 @@ For elliptic curve operations,
 [libsecp256k1](https://github.com/bitcoin-core/secp256k1)
 is a required dependency.
 
-If you "pip install" Electrum, by default libsecp will get compiled locally,
+If you install from source with `pip`, by default libsecp will get compiled locally,
 as part of the `electrum-ecc` dependency. This can be opted-out of,
 by setting the `ELECTRUM_ECC_DONT_COMPILE=1` environment variable.
 For the compilation to work, besides a C compiler, you need at least:
@@ -68,7 +70,7 @@ From source, build it (this needs git and a C++ compiler; the script fetches arg
 $ sudo apt-get install git g++
 $ ./contrib/argpow/build.sh
 ```
-This puts `libargpow.so` in the `electrum/` folder, where `./run_electrum` and an editable install
+This puts `libargpow.so` in the `electrum/` folder, where `./run_argentarium` and an editable install
 (`pip install -e .`) find it, and checks it against argentum's known answers. For any other install,
 build it into a folder of your choice and name the file in `ELECTRUM_ARGPOW_LIBRARY`:
 ```
@@ -88,21 +90,20 @@ $ sudo apt-get install python3-cryptography
 
 #### hardware-wallet support
 
-If you would like hardware wallet support,
-[see this](https://github.com/spesmilo/electrum-docs/blob/master/hardware-linux.rst).
+Hardware wallets are not supported yet, but support is coming soon.
 
 
 ### Running from tar.gz
 
-If you downloaded the official package (tar.gz), you can run
-Electrum from its root directory without installing it on your
+There is no official package (tar.gz) yet. Once you have downloaded one, you can run
+argentarium from its root directory without installing it on your
 system; all the pure python dependencies are included in the 'packages'
-directory. To run Electrum from its root directory, just do:
+directory. To run argentarium from its root directory, just do:
 ```
-$ ./run_electrum
+$ ./run_argentarium
 ```
 
-You can also install Electrum on your system, by running this command:
+You can also install argentarium on your system, by running this command:
 ```
 $ sudo apt-get install python3-setuptools python3-pip
 $ python3 -m pip install --user .
@@ -117,7 +118,7 @@ so make sure that is on your `PATH` variable.
 ### Development version (git clone)
 
 _(For OS-specific instructions, see [here for Windows](contrib/build-wine/README_windows.md),
-and [for macOS](contrib/osx/README_macos.md))_
+and [for macOS](contrib/osx/README_macos.md), which is not supported yet)_
 
 Check out the code from GitHub:
 ```
@@ -139,7 +140,7 @@ $ ./contrib/locale/build_locale.sh electrum/locale/locale electrum/locale/locale
 
 Finally, to start the wallet:
 ```
-$ ./run_electrum
+$ ./run_argentarium
 ```
 
 ### Run tests
@@ -159,7 +160,7 @@ $ pytest tests/test_bitcoin.py -v
 
 - [Linux (tarball)](contrib/build-linux/sdist/README.md)
 - [Linux (AppImage)](contrib/build-linux/appimage/README.md)
-- [macOS](contrib/osx/README.md)
+- [macOS](contrib/osx/README.md) (not supported yet)
 - [Windows](contrib/build-wine/README.md)
 - [Android](contrib/android/Readme.md)
 
@@ -171,5 +172,3 @@ and recent changes, writing tests, or helping with outstanding issues is very we
 Implementing new features, or improving/refactoring the codebase, is of course
 also welcome, but to avoid wasted effort, especially for larger changes,
 we encourage discussing these on the issue tracker first.
-
-Please improve translations on [Crowdin](https://crowdin.com/project/electrum).

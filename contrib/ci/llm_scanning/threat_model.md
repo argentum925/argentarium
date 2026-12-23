@@ -135,7 +135,7 @@ and `electrumx_server` on `PATH`. All of the below works offline.
 
 - Unit tests: `python3 -m pytest tests`. The Lightning tests under `tests/` run several nodes in one process
   with mocked networking. They are the quickest way to reproduce a channel or HTLC bug.
-- A wallet without a network: `./run_electrum --offline -D <dir> ...`.
+- A wallet without a network: `./run_argentarium --offline -D <dir> ...`.
 - A local regtest network: `.github/workflows/regtest.yml` shows how CI starts `bitcoind` and ElectrumX and
   runs the regtest suite, and the scripts it calls show how to fund wallets, open channels, pay and
   force-close.

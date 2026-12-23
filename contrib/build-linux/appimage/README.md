@@ -1,5 +1,5 @@
-AppImage binary for Electrum
-============================
+AppImage binary for argentarium
+===============================
 
 ✓ _This binary should be reproducible, meaning you should be able to generate
    binaries that match the official releases._

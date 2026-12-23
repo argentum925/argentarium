@@ -10,8 +10,8 @@
 
 ### 1. Check out the code from GitHub:
 ```
-$ git clone https://github.com/spesmilo/electrum.git
-$ cd electrum
+$ git clone https://github.com/argentum925/argentarium.git
+$ cd argentarium
 $ git submodule update --init
 ```
 
@@ -33,5 +33,5 @@ $ python3 -m pip install --user -e ".[gui,crypto]"
 
 ### 4. Run electrum:
 ```
-$ ./run_electrum
+$ ./run_argentarium
 ```

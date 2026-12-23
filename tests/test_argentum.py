@@ -1,4 +1,5 @@
 import ast
+import argparse
 import asyncio
 import base64
 import collections
@@ -4442,10 +4443,22 @@ class TestNames(argentumTestCase):
         self.assertEqual("https://github.com/argentum925/argentarium", constants.GIT_REPO_URL)
         for path in (("README.md",), ("setup.py",), ("contrib", "build-wine", "electrum.nsi"), ("electrum", "constants.py"),
                      ("electrum", "gui", "qml", "components", "About.qml"), ("io.github.argentum925.argentarium.metainfo.xml",),
-                     ("fastlane", "metadata", "android", "en-US", "full_description.txt")):
+                     ("fastlane", "metadata", "android", "en-US", "full_description.txt"), ("SECURITY.md",),
+                     ("contrib", "build-wine", "README_windows.md"), ("contrib", "osx", "README_macos.md")):
             with self.subTest(path=path):
                 names = set(re.findall(r"(?:github|githubusercontent)\.com/argentum925/([\w-]+)", self.read(*path)))
                 self.assertEqual({"argentarium"}, names - {"argentum"})  # argentum: the node's repository
+
+    def test_reports_come_to_us(self):
+        # upstream's pages send security reports to its own developers and turn users of other coins away
+        security = self.read("SECURITY.md")
+        self.assertIn(constants.GIT_REPO_URL + "/security/advisories/new", security)
+        self.assertNotIn("[AT]", security)
+        self.assertNotIn("non-**Bitcoin**", self.read(".github", "ISSUE_TEMPLATE", "01_issue.yml"))
+        config = self.read(".github", "ISSUE_TEMPLATE", "config.yml")
+        self.assertNotIn("bitcointalk", config)
+        # the link of a crash report fills in a plain issue, not the form
+        self.assertRegex(config, r"(?m)^blank_issues_enabled: true$")
 
     def test_android_package(self):
         # its own id, or Android takes it for upstream's app; the id of a testnet build selects the network
@@ -4486,7 +4499,7 @@ class TestNames(argentumTestCase):
         self.assertIn("scripts=['electrum/argentarium']", setup)
         self.assertIn("['argentarium.desktop']", setup)
         self.assertEqual(2, setup.count("['electrum/gui/icons/argentarium.png']"))
-        self.assertTrue(os.path.samefile(os.path.join(self.ROOT, "run_electrum"), os.path.join(self.ROOT, "electrum", "argentarium")))
+        self.assertTrue(os.path.samefile(os.path.join(self.ROOT, "run_argentarium"), os.path.join(self.ROOT, "electrum", "argentarium")))
         icons = os.path.join(self.ROOT, "electrum", "gui", "icons")
         self.assertTrue(filecmp.cmp(os.path.join(icons, "electrum.png"), os.path.join(icons, "argentarium.png"), shallow=False))
         desktop = self.read("argentarium.desktop")
@@ -4498,13 +4511,13 @@ class TestNames(argentumTestCase):
         self.assertIn("<id>io.github.argentum925.argentarium</id>", metainfo)
         self.assertIn('<launchable type="desktop-id">argentarium.desktop</launchable>', metainfo)
         self.assertIn('"${APPDIR}/usr/bin/argentarium"', self.read("contrib", "build-linux", "appimage", "apprun.sh"))
-        for file in (os.path.join("electrum", "__init__.py"), "run_electrum"):  # how it knows that it runs from its source
+        for file in (os.path.join("electrum", "__init__.py"), "run_argentarium"):  # how it knows that it runs from its source
             self.assertIn('"argentarium.desktop")', self.read(file))
 
     def test_hints_name_the_command(self):
         from electrum import commands
         self.assertIn("'argentarium help <command>'", commands.get_parser().format_help())
-        for file in ("run_electrum", os.path.join("electrum", "commands.py"), os.path.join("electrum", "gui", "stdio.py"),
+        for file in ("run_argentarium", os.path.join("electrum", "commands.py"), os.path.join("electrum", "gui", "stdio.py"),
                      os.path.join("electrum", "gui", "text.py")):
             with self.subTest(file=file):
                 source = self.read(file)
@@ -4542,7 +4555,7 @@ class TestNames(argentumTestCase):
         self.assertLess(len(os.listdir(folder)), 4)
         for file, name in (("history_list.py", "argentarium-history-"), ("main_window.py", "argentarium-private-keys-"), ("util.py", "argentarium_{}.json")):
             self.assertIn(name, self.read("electrum", "gui", "qt", file))
-        self.assertEqual(2, self.read("run_electrum").count("'argentarium_data'"))
+        self.assertEqual(2, self.read("run_argentarium").count("'argentarium_data'"))
 
     def test_plugin_key_is_not_the_one_of_electrum(self):
         # a key that the user set for Electrum's plugins says nothing about argentarium's
@@ -4552,14 +4565,39 @@ class TestNames(argentumTestCase):
         self.assertNotRegex(self.read("electrum", "plugin.py"), r"SOFTWARE\\+Electrum")
 
     def test_texts_that_name_electrum(self):
-        # only where Electrum itself is meant: its seeds, its servers, its old versions, and the credit
+        # only in the credit, and in texts about Lightning channels, which argentum does not have
         for file, text in self.translated_texts():
             if file.endswith("plugin.py") and text.startswith("Electrum cannot pair with your {}."):  # hardware wallets are refused
                 continue
             with self.subTest(file=file, text=text):
-                rest = re.sub(r"older version of Electrum|old versions? of Electrum|since Electrum 2\.7|Electrum seeds?|by Electrum, choose"
-                              r"|Electrum [Ss]ervers?|Based on Electrum\.|Electrum developers|Electrum Technologies GmbH", "", text)
+                if re.search("[Cc]hannel|Lightning", text):
+                    continue
+                rest = re.sub(r"Based on Electrum\.|Electrum developers|Electrum Technologies GmbH", "", text)
                 self.assertNotIn("Electrum", rest)
+
+    def test_nothing_a_user_meets_names_electrum(self):
+        from electrum import commands
+        for name in ("run_electrum", "electrum-env"):
+            self.assertFalse(os.path.lexists(os.path.join(self.ROOT, name)))
+        for path in (("README.md",), ("contrib", "build-wine", "README_windows.md"), ("tests", "regtest", "regtest.sh"),
+                     ("contrib", "build-wine", "pyinstaller.spec"), ("contrib", "android", "Makefile"), ("MANIFEST.in",)):
+            with self.subTest(path=path):
+                self.assertNotRegex(self.read(*path), r"run_electrum\b")  # run_electrumx.sh is another program
+                self.assertIn("run_argentarium", self.read(*path))
+        # what opens in the browser, and the names of the seed types: these are not among the translated texts
+        for path in (("qt", "main_window.py"), ("qt", "plugins_dialog.py"), ("qt", "seed_dialog.py"),
+                     ("qml", "components", "wizard", "WCHaveSeed.qml")):
+            with self.subTest(path=path):
+                source = self.read("electrum", "gui", *path)
+                self.assertNotRegex(source, r"https?://[\w.]*electrum\.org")
+                self.assertNotRegex(source, r"""['"]Electrum['"]""")
+        parser = commands.get_parser()
+        pages = {name: sub for action in parser._actions if isinstance(action, argparse._SubParsersAction) for name, sub in action.choices.items()}
+        self.assertGreater(len(pages), 100)  # control: the help pages of the commands are found
+        for name, page in (("", parser), *pages.items()):
+            texts = [page.description, page.epilog, *(action.help for action in page._actions)]  # hidden options too
+            self.assertEqual([], [t for t in texts if t and "Electrum" in t], name)
+        self.assertNotRegex(self.read("README.md"), r"(?i)crowdin")
 
     def test_testnet_shortcuts(self):
         flag = f"--{constants.argentumTestnet.cli_flag()}"

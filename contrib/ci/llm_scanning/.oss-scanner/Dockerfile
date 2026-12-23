@@ -57,7 +57,7 @@ RUN pip install -r contrib/requirements/requirements-ci.txt \
 
 # Fail the build only on what cannot flake: libsecp256k1 loads, Electrum starts, the regtest tools are there.
 RUN python3 -c "import electrum_ecc" \
-    && ./run_electrum --offline version \
+    && ./run_argentarium --offline version \
     && bitcoind -version > /dev/null \
     && /opt/electrumx/bin/python3 -c "import electrumx, plyvel"
 

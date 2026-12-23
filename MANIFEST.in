@@ -2,7 +2,7 @@ include LICENCE RELEASE-NOTES AUTHORS
 include README.md
 include argentarium.desktop
 include *.py
-include run_electrum
+include run_argentarium
 include io.github.argentum925.argentarium.metainfo.xml
 recursive-include packages *.py
 recursive-include packages cacert.pem

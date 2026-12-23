@@ -34,11 +34,8 @@ similar system.
 
 ## Code Signing
 
-Electrum Windows builds are signed with a Microsoft Authenticode™ code signing
-certificate in addition to the GPG-based signatures.
-
-The advantage of using Authenticode is that Electrum users won't receive a
-Windows SmartScreen warning when starting it.
+The Windows builds of argentarium are not signed yet, so Windows may show a SmartScreen warning
+when they are started. The rest of this file describes how Electrum signs its builds.
 
 The release signing procedure involves a signer (the holder of the
 certificate/key) and one or multiple trusted verifiers:
