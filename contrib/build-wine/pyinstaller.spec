@@ -34,6 +34,7 @@ binaries += [(f"{PROJECT_ROOT}/{PYPKG}/*.dll", '.')]
 
 datas = [
     (f"{PROJECT_ROOT}/{PYPKG}/*.json", PYPKG),
+    (f"{PROJECT_ROOT}/{PYPKG}/libargpow-licences.txt", PYPKG),
     (f"{PROJECT_ROOT}/{PYPKG}/lnwire/*.csv", f"{PYPKG}/lnwire"),
     (f"{PROJECT_ROOT}/{PYPKG}/wordlist/english.txt", f"{PYPKG}/wordlist"),
     (f"{PROJECT_ROOT}/{PYPKG}/wordlist/slip39.txt", f"{PYPKG}/wordlist"),

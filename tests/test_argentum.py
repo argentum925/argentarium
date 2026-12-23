@@ -4763,6 +4763,39 @@ class TestNames(argentumTestCase):
                 datas = re.search(r"(?ms)^datas = \[\n(.*?)^\]", self.read("contrib", system, "pyinstaller.spec")).group(1)
                 self.assertRegex(datas, r'(?m)^    \(f"\{PROJECT_ROOT\}/LICENCE", "\."\),$')
 
+    def test_licences_of_the_hash_library(self):
+        # its authors ask for their notices in every copy. They were read at one commit of argentum: a new one means reading them again
+        path = ("electrum", "libargpow-licences.txt")  # beside the library: Linux, Android and the source package have it without a line
+        text = self.read(*path)
+        pin = re.search(r"commit ([0-9a-f]{40})\)", text).group(1)
+        for recipe in (("contrib", "argpow", "build.sh"), ("contrib", "android", "p4a_recipes", "libargpow", "__init__.py")):
+            self.assertEqual({pin}, set(re.findall(r"\b[0-9a-f]{40}\b", self.read(*recipe))), recipe)
+        for system in ("build-wine", "osx"):
+            with self.subTest(system=system):
+                datas = re.search(r"(?ms)^datas = \[\n(.*?)^\]", self.read("contrib", system, "pyinstaller.spec")).group(1)
+                self.assertRegex(datas, r'(?m)^    \(f"\{PROJECT_ROOT\}/\{PYPKG\}/libargpow-licences\.txt", PYPKG\),$')
+        self.assertRegex(self.read("MANIFEST.in"), r"(?m)^graft electrum$")
+        android = self.read("contrib", "android", "buildozer_qml.spec")
+        self.assertIn("txt", re.search(r"(?m)^source\.include_exts = (.*)$", android).group(1).split(","))
+        # every notice in the source code, where it is there (contrib/argpow/build.sh fetches it)
+        source = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "contrib", "argentum")
+        if not os.path.isdir(source):
+            self.skipTest("the source code of argentum is not here")
+        words = lambda s: re.sub(r"[\W_]+", " ", s)
+        sources = re.search(r'(?s)SOURCES="(.*?)"', self.read("contrib", "argpow", "build.sh")).group(1)
+        folders = {os.path.dirname(name.replace("$C", "src/crypto")) for name in sources.split() if name.startswith("$C")}
+        self.assertEqual({"src/crypto", "src/crypto/lyra2", "src/crypto/argon2"}, folders)
+        names = {os.path.basename(name) for name in sources.split()} | {"yescrypt.h", "yescrypt-simd.c", "yescrypt-platform.c", "sysendian.h"}
+        holders = set()
+        for folder in folders:
+            for name in names & set(os.listdir(os.path.join(source, folder))):
+                with open(os.path.join(source, folder, name), encoding="utf-8") as f:
+                    holders |= {words(line).strip() for line in re.findall(r"(?m)^[ *]*(Copyright [^\n]*\d{4}[^\n]*)$", f.read())}
+        self.assertGreater(len(holders), 7)
+        self.assertEqual([], sorted(holder for holder in holders if holder not in words(text)))
+        with open(os.path.join(source, "COPYING"), encoding="utf-8") as f:
+            self.assertIn(words(f.read()).strip(), words(text))
+
     def test_nothing_a_user_meets_names_electrum(self):
         from electrum import commands
         for name in ("run_electrum", "electrum-env"):
