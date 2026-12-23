@@ -4575,6 +4575,18 @@ class TestNames(argentumTestCase):
                 rest = re.sub(r"Based on Electrum\.|Electrum developers|Electrum Technologies GmbH", "", text)
                 self.assertNotIn("Electrum", rest)
 
+    def test_licence_is_in_the_apps(self):
+        # the MIT licence asks for its notice in every copy. The Android app has the file without a line of its own
+        self.assertIn("Copyright (c) 2011-2024 The Electrum developers", self.read("LICENCE"))
+        appimage = self.read("contrib", "build-linux", "appimage", "make_appimage.sh")
+        copy = 'cp "$PROJECT_ROOT/LICENCE" "$APPDIR/LICENCE"'
+        self.assertRegex(appimage, "(?m)^" + re.escape(copy) + "$")
+        self.assertLess(appimage.index(copy), appimage.index('info "creating the AppImage."'))
+        for system in ("build-wine", "osx"):
+            with self.subTest(system=system):
+                datas = re.search(r"(?ms)^datas = \[\n(.*?)^\]", self.read("contrib", system, "pyinstaller.spec")).group(1)
+                self.assertRegex(datas, r'(?m)^    \(f"\{PROJECT_ROOT\}/LICENCE", "\."\),$')
+
     def test_nothing_a_user_meets_names_electrum(self):
         from electrum import commands
         for name in ("run_electrum", "electrum-env"):

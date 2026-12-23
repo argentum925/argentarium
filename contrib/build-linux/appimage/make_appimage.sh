@@ -170,6 +170,7 @@ info "installing electrum and its dependencies."
 info "desktop integration."
 cp "$PROJECT_ROOT/argentarium.desktop" "$APPDIR/argentarium.desktop"
 cp "$PROJECT_ROOT/electrum/gui/icons/argentarium.png" "$APPDIR/argentarium.png"
+cp "$PROJECT_ROOT/LICENCE" "$APPDIR/LICENCE"
 
 
 # add launcher
