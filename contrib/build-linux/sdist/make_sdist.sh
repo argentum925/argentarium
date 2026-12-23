@@ -67,8 +67,9 @@ info "preparing electrum-locale."
     mkdir -p "$BUILDDIR/dist2"
     cd "$BUILDDIR/dist2"
     tar -xzf "$BUILDDIR/dist1/$FINAL_DISTNAME"
+    mv "electrum-$VERSION" "argentarium-$VERSION"  # argentum: the folder has the name of the wallet
     find -exec touch -h -d '2000-11-11T11:11:11+00:00' {} +
-    GZIP=-n tar --sort=name -czf "$FINAL_DISTNAME" "electrum-$VERSION/"
+    GZIP=-n tar --sort=name -czf "$FINAL_DISTNAME" "argentarium-$VERSION/"
     mv "$FINAL_DISTNAME" "$DISTDIR/$FINAL_DISTNAME"
 )
 
