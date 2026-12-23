@@ -16,7 +16,8 @@ ElComboBox {
         { text: qsTr('Mempool'), value: FeeSlider.FSMethod.MEMPOOL },
         { text: qsTr('Feerate'), value: FeeSlider.FSMethod.FEERATE },
         { text: qsTr('Manual'), value: FeeSlider.FSMethod.MANUAL }
-    ]
+    ].filter(method => !Network.hasFlatFeerate  // argentum: servers give no estimates; the flat fee, or one that the user types
+        || method.value == FeeSlider.FSMethod.FEERATE || method.value == FeeSlider.FSMethod.MANUAL)
     onCurrentValueChanged: {
         if (activeFocus)
             feeslider.method = currentValue

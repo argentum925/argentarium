@@ -202,7 +202,18 @@ async def sweep(
     tx = PartialTransaction.from_io(inputs, outputs, locktime=locktime, version=tx_version)
     tx.set_rbf(True)
     tx.sign(keypairs)
+    raise_if_fee_below_minimum(tx)
     return tx
+
+
+def fee_below_minimum_text() -> str:
+    return _("The fee is too low. The lowest fee rate is {} sat/vbyte.").format(f"{constants.net.FLAT_FEERATE / 1000:g}")
+
+
+def raise_if_fee_below_minimum(tx: PartialTransaction) -> None:
+    """argentum: users can pay more than the flat fee, never less. For payments that no window checks (get_tx_fee_warning)."""
+    if constants.net.FLAT_FEERATE is not None and tx.get_fee() * 1000 < constants.net.FLAT_FEERATE * tx.estimated_size():
+        raise UserFacingException(fee_below_minimum_text())
 
 
 def get_locktime_for_new_transaction(
@@ -3640,6 +3651,8 @@ class Abstract_Wallet(ABC, Logger, EventListener):
                 _("This transaction requires a higher fee, or it will not be propagated by your current server."),
                 _("Try to raise your transaction fee, or use a server with a lower relay fee.")
             ])
+            if constants.net.FLAT_FEERATE is not None:  # argentum: the same for every server
+                long_warning = fee_below_minimum_text()
             short_warning = _("below relay fee") + "!"
             allow_send = False
         elif fee_ratio >= FEE_RATIO_HIGH_WARNING:

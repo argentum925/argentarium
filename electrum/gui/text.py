@@ -20,7 +20,7 @@ from electrum.util import format_time
 from electrum.util import EventListener, event_listener
 from electrum.bitcoin import is_address, address_to_script
 from electrum.transaction import PartialTxOutput
-from electrum.wallet import Wallet, Abstract_Wallet
+from electrum.wallet import Wallet, Abstract_Wallet, raise_if_fee_below_minimum
 from electrum.wallet_db import WalletDB
 from electrum.storage import WalletStorage
 from electrum.network import NetworkParameters, TxBroadcastError, BestEffortRequestFailed, ProxySettings
@@ -705,6 +705,7 @@ class ElectrumGui(BaseElectrumGui, EventListener):
                 outputs=invoice.outputs,
                 fee_policy=fee_policy,
             )
+            raise_if_fee_below_minimum(tx)
             self.wallet.sign_transaction(tx, password)
         except Exception as e:
             self.show_message(repr(e))

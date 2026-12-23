@@ -1044,7 +1044,8 @@ class ConfirmTxDialog(TxEditor):
 
     def update_tx(self, *, fallback_to_zero_fee: bool = False):
         self.fee_policy = fee_policy = self.get_fee_policy()
-        if fee_policy.method != FeeMethod.FIXED:
+        # argentum: a typed fee rate is for this payment only. No slider shows here that could bring the flat fee back
+        if fee_policy.method != FeeMethod.FIXED and constants.net.FLAT_FEERATE is None:
             self.config.FEE_POLICY = fee_policy.get_descriptor()
         confirmed_only = self.config.WALLET_SPEND_CONFIRMED_ONLY
         base_tx = self._base_tx

@@ -48,8 +48,8 @@ from electrum.address_synchronizer import AddressSynchronizer, TX_HEIGHT_UNCONFI
 from electrum.contacts import Contacts
 from electrum.payment_identifier import PaymentIdentifier, PaymentIdentifierType
 from electrum.plugin import Plugins
-from electrum.util import TxMinedInfo
-from electrum.wallet import CannotBumpFee, CannotDoubleSpendTx, restore_wallet_from_text, Wallet
+from electrum.util import TxMinedInfo, UserFacingException
+from electrum.wallet import CannotBumpFee, CannotDoubleSpendTx, restore_wallet_from_text, sweep, Wallet
 from electrum.wallet_db import WalletDB
 from electrum.wizard import NewWalletWizard, ServerConnectWizard
 
@@ -542,6 +542,7 @@ class TestFees(argentumTestCase):
         code = """if 1:
             import os, sys, threading
             try:
+                from PyQt6.QtTest import QTest
                 from PyQt6.QtWidgets import QDialog, QMenu, QMessageBox
                 from electrum.gui.qt import ElectrumGui
                 from electrum.gui.qt.confirm_tx_dialog import TxEditor
@@ -577,8 +578,22 @@ class TestFees(argentumTestCase):
                 for i in list(range(dialog.tab_widget.count())) + [0]:
                     dialog.tab_widget.setCurrentIndex(i)
                     dialog.on_tab_changed(i)
+                if typed:
+                    config.GUI_QT_TX_EDITOR_SHOW_FEE_DETAILS = True  # "Edit fees manually" in the menu of the window
+                    dialog.set_fee_edit_visible()
+                    dialog.show()  # a field counts only while it can be seen
+                    gui.app.processEvents()
+                    name, text, fee = typed
+                    field = getattr(dialog, name)
+                    field.setFocus()
+                    field.selectAll()
+                    QTest.keyClicks(field, text)
+                    while dialog.needs_update or dialog.tx.get_fee() != fee:  # the timer above ends it
+                        gui.app.processEvents()
                 print("error", repr(dialog.error), "pay", dialog.ok_button.isEnabled(), "preview", dialog.preview_button.isEnabled())
                 assert "bump the fee" not in " ".join(dialog.get_messages()), dialog.get_messages()
+                if not dialog.ok_button.isEnabled():
+                    dialog.reject()
                 (dialog.ok_button if button == "pay" else dialog.preview_button).click()
                 return dialog.result()
             QDialog.exec = QMessageBox.exec = hand
@@ -587,7 +602,8 @@ class TestFees(argentumTestCase):
             broadcast = window.broadcast_or_show
             window.broadcast_or_show = lambda tx, **kwargs: (results.append(tx), broadcast(tx, **kwargs))
             address = bitcoin.pubkey_to_address("p2pkh", "02" * 33)
-            for amount in (50_000_000, "!"):
+            for amount, typed in ((50_000_000, None), ("!", None), (50_000_000, ("fee_e", "0.01", 1_000_000)),
+                                  (50_000_000, ("feerate_e", "1000", 226_000))):
                 results = []
                 window.send_tab.pay_onchain_dialog([PartialTxOutput.from_address_and_value(address, amount)])
                 while not results:  # it signs in a thread
@@ -596,6 +612,10 @@ class TestFees(argentumTestCase):
                 paid = [o.value for o in tx.outputs() if o.address == address]
                 print("signed", tx.is_complete(), "outputs", len(tx.outputs()), "paid", paid, "fee", tx.get_fee(),
                       "in", tx.input_value(), "out", tx.output_value())
+            print("default", config.FEE_POLICY)
+            results, typed = [], ("fee_e", "0.0001", 10_000)
+            window.send_tab.pay_onchain_dialog([PartialTxOutput.from_address_and_value(address, 50_000_000)])
+            assert not results, results
             history, menus = window.history_list, []
             QMenu.exec = lambda menu, *args: menus.append([action.text() for action in menu.actions()])
             window.tabs.setCurrentWidget(window.history_tab)
@@ -622,8 +642,14 @@ class TestFees(argentumTestCase):
                         f"signed {done} outputs 2 paid [50000000] fee 45200 in 200000000 out 199954800",  # 226 bytes, 200 sat each
                         "error '' pay True preview True", offline,
                         f"signed {done} outputs 1 paid [199961600] fee 38400 in 200000000 out 199961600",
+                        "error '' pay True preview True", offline,
+                        f"signed {done} outputs 2 paid [50000000] fee 1000000 in 200000000 out 199000000",  # typed
+                        "error '' pay True preview True", offline,
+                        f"signed {done} outputs 2 paid [50000000] fee 226000 in 200000000 out 199774000",
+                        "default eta:2",  # what was typed is not kept for the next payment
+                        "error 'The fee is too low. The lowest fee rate is 200 sat/vbyte.' pay False preview False",
                         "menu []"]  # nothing to raise the fee or to replace the payment
-                self.assertEqual([line for line in want if done or line != offline], r.stdout.splitlines()[-(7 if done else 5):])
+                self.assertEqual([line for line in want if done or line != offline], r.stdout.splitlines()[-(15 if done else 11):])
 
     def test_dummy_output_is_found_where_segwit_is_active(self):
         # only a network without SegWit has no dummy outputs; elsewhere the payment window must notice them
@@ -672,6 +698,96 @@ class TestFees(argentumTestCase):
             net.set_as_network()
             with self.subTest(net=net.NET_NAME):
                 self.assertEqual(shown, any("bump the fee" in text for text in TxEditor.get_messages(window)))
+
+    def test_typed_fee_rate_is_kept_only_where_a_slider_can_undo_it(self):
+        # Real: the payment window's code that stores it. test_payment_from_the_desktop_window types into the real window
+        try:
+            from electrum.gui.qt.confirm_tx_dialog import ConfirmTxDialog
+        except ImportError as e:
+            self.skipTest(f"needs the desktop gui: {e!r}")
+        for net, kept in ((constants.argentumMainnet, "eta:2"), (constants.BitcoinMainnet, "feerate:900000")):
+            net.set_as_network()
+            window = mock.Mock(config=SimpleNamespace(FEE_POLICY="eta:2", WALLET_SPEND_CONFIRMED_ONLY=False))
+            window.get_fee_policy.return_value = FeePolicy("feerate:900000")
+            with self.subTest(net=net.NET_NAME):
+                ConfirmTxDialog.update_tx(window)
+                self.assertEqual(kept, window.config.FEE_POLICY)
+
+    async def test_no_fee_below_the_flat_fee(self):
+        # Real: the command line's code, both text windows and the wallet. Stand-ins: the screen, and the network, which must
+        # not get such a payment. The other windows: TestPhonePages, test_payment_from_the_desktop_window
+        from electrum.gui import stdio
+        try:
+            from electrum.gui import text
+        except ImportError:  # curses is missing on Windows
+            text = None
+        for net, refused in ((constants.argentumMainnet, True), (constants.BitcoinMainnet, False)):
+            net.set_as_network()
+            wallet, tx, outputs = await self._sent_payment()
+            address = bitcoin.pubkey_to_address("p2pkh", "02" * 33)
+            commands = Commands(config=wallet.config)
+            for fee, too_low in (({"fee": "0.0001"}, True), ({"feerate": "199"}, True), ({"feerate": "200"}, False), ({"fee": "0.01"}, False), ({}, False)):
+                if not fee and not refused:
+                    continue  # Bitcoin needs a server for its default
+                with self.subTest(net=net.NET_NAME, **fee):
+                    if refused and too_low:
+                        with self.assertRaisesRegex(UserFacingException, "The lowest fee rate is 200 sat/vbyte"):
+                            await commands.payto(address, "0.5", wallet=wallet, **fee)
+                    else:
+                        self.assertTrue(Transaction(await commands.payto(address, "0.5", wallet=wallet, **fee)).is_complete())
+            for fee, too_low in (("0.0001", True), ("0.01", False)):
+                with self.subTest(net=net.NET_NAME, window="stdio", fee=fee), mock.patch("builtins.input", return_value="y"), \
+                        mock.patch("builtins.print") as shown:
+                    gui = mock.Mock(wallet=wallet, str_recipient=address, str_amount="0.5", str_fee=fee, str_description="")
+                    stdio.ElectrumGui.do_send(gui)
+                    self.assertEqual(not (refused and too_low), gui.network.broadcast_transaction.called)
+                    self.assertEqual(refused and too_low, "The lowest fee rate" in str(shown.call_args_list))
+            for policy, too_low in (("feerate:199000", True), ("feerate:200000", False)):
+                if text is None:
+                    continue
+                with self.subTest(net=net.NET_NAME, window="text", policy=policy):
+                    wallet.config.FEE_POLICY = policy
+                    gui = mock.Mock(wallet=wallet, config=wallet.config, str_description="")
+                    text.ElectrumGui.pay_onchain_dialog(gui, SimpleNamespace(outputs=outputs))
+                    self.assertEqual(not (refused and too_low), gui.network.broadcast_transaction.called)
+
+    async def test_no_sweep_below_the_flat_fee(self):
+        for net, refused in ((constants.argentumMainnet, True), (constants.BitcoinMainnet, False)):
+            net.set_as_network()
+            wallet, funding, outputs = await self._sent_payment()
+            coin, = [c for c in wallet.get_spendable_coins() if c.prevout.txid.hex() == funding.txid()]
+            coin.script_descriptor = wallet.get_script_descriptor_for_address(coin.address)
+            address = wallet.get_receiving_addresses()[1]
+            for policy, too_low in (("fixed:10000", True), ("feerate:200000", False)):
+                with self.subTest(net=net.NET_NAME, policy=policy), mock.patch("electrum.wallet.sweep_preparations", mock.AsyncMock(return_value=([coin], {}))), \
+                        mock.patch.object(PartialTransaction, "sign"):
+                    job = sweep([], network=None, to_address=address, fee_policy=FeePolicy(policy))
+                    if refused and too_low:
+                        with self.assertRaisesRegex(UserFacingException, "The lowest fee rate is 200 sat/vbyte"):
+                            await job
+                    else:
+                        self.assertEqual(1, len((await job).outputs()))
+
+    async def test_no_sweep_below_the_flat_fee_on_the_phone(self):
+        # Real: the page and the check in the wallet. Stand-in: the payment that the page would build from the keys
+        try:
+            from electrum.gui.qml.qetxfinalizer import QETxSweepFinalizer
+        except ImportError as e:
+            self.skipTest(f"needs the phone gui: {e!r}")
+        for net, refused in ((constants.argentumMainnet, True), (constants.BitcoinMainnet, False)):
+            net.set_as_network()
+            wallet, tx, outputs = await self._sent_payment()
+            for fee, too_low in ((10_000, True), (45_200, False)):
+                with self.subTest(net=net.NET_NAME, fee=fee):
+                    page, ready = QETxSweepFinalizer(), []
+                    page.finished.connect(lambda *args: ready.append(args))
+                    page._wallet, page._private_keys, page._txins_and_keys = mock.Mock(wallet=wallet), "keys", ([], {})
+                    page._fee_policy, page._config = FeePolicy(f"fixed:{fee}"), wallet.config
+                    payment = wallet.make_unsigned_transaction(outputs=outputs, fee_policy=page._fee_policy)
+                    with mock.patch.object(page, "make_sweep_tx", return_value=payment):
+                        page.update()
+                    self.assertEqual(not (refused and too_low), page.valid)
+                    self.assertEqual(page.valid, bool(ready))
 
     async def test_child_payment_is_kept_in_the_wallet_code(self):
         # no button offers it where the fee is flat, but a child can still pay more for its unconfirmed parent
@@ -3616,10 +3732,12 @@ class TestPhonePages(argentumTestCase):
             from electrum.gui.qml import ElectrumGui
         except ImportError as e:
             sys.exit(f"no phone gui: {e!r}")
-        from electrum import argpow, constants, mnemonic, util
+        from electrum import argpow, bitcoin, constants, mnemonic, util
+        from electrum.address_synchronizer import TX_HEIGHT_UNCONFIRMED
         from electrum.daemon import Daemon
         from electrum.plugin import Plugins
         from electrum.simple_config import SimpleConfig
+        from electrum.transaction import Transaction
         from electrum.wallet import restore_wallet_from_text
         folder, setting, changes = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
         sys.excepthook = lambda *args: (sys.__excepthook__(*args), sys.stderr.flush(), os._exit(1))
@@ -3684,6 +3802,29 @@ class TestPhonePages(argentumTestCase):
                 js("open()", dialog)
                 look(name, js("contentItem.parent", dialog))
                 js("close()", dialog)
+            wallet = gui.daemon.get_wallet(config.CURRENT_WALLET)
+            script = bitcoin.address_to_script(wallet.get_receiving_addresses()[0])
+            wallet.adb.receive_tx_callback(Transaction("01000000" "01" + "22" * 32 + "00000000" "00" "ffffffff" "01"
+                + (200_000_000).to_bytes(8, "little").hex() + f"{len(script):02x}" + script.hex() + "00000000"), tx_height=TX_HEIGHT_UNCONFIRMED)
+            wait()
+            address = wallet.get_receiving_addresses()[1]
+            dialog = js(f"confirmPaymentDialog.createObject(app, {{satoshis: Config.unitsToSats('0.5'), address: '{address}'}})", main)
+            js("open()", dialog)
+            wait()
+            finalizer = js("finalizer", dialog)
+            choice = next(i for i in every(js("contentItem", dialog)) if i.metaObject().className().startswith("FeeMethodComboBox"))
+            seen["fee methods"] = js("Array.from({length: count}, (_, i) => textAt(i)).join()", choice)
+            seen["fees"] = [finalizer.fee.satsInt]
+            js("forceActiveFocus(); currentIndex = indexOfValue(FeeSlider.FSMethod.MANUAL)", choice)
+            wait()
+            rate, total = [i for i in every(js("contentItem", dialog)) if i.metaObject().className().startswith("TextField") and i.isVisible()]
+            for field, text in ((total, "1000000"), (rate, "1000.0"), (total, "10000")):
+                js(f"forceActiveFocus(); text = '{text}'; textEdited()", field)
+                wait()
+                seen["fees"].append(finalizer.fee.satsInt)
+                seen["fee warning " + text] = finalizer.warning
+                seen["can pay " + text] = finalizer.valid  # the "Pay..." button in ConfirmTxDialog.qml
+            js("close()", dialog)
             sweep = js("Qt.createComponent('SweepDialog.qml').createObject(app)", main)
             js("open()", sweep)
             wait()
@@ -3751,6 +3892,19 @@ class TestPhonePages(argentumTestCase):
                     named = [t for t in seen if re.search("lightning|channel|trampoline|onchain|lnurl|swap|% *<.b> of payment|<slider>|^enabled$", t, re.I)]
                     self.assertEqual(setting == "lightning" and page != "payment", bool(named), named)
 
+    def test_fee_of_a_payment_can_be_changed(self):
+        seen = self.seen["argentum"]
+        self.assertEqual("Feerate,Manual", seen["fee methods"])
+        # the flat fee, then what the user types: a fee, a fee rate, and a fee that no node relays. 226 bytes
+        self.assertEqual([45_200, 1_000_000, 226_000, 10_000], seen["fees"])
+        self.assertEqual("", seen["fee warning 1000.0"])
+        self.assertIn("The lowest fee rate is 200 sat/vbyte", seen["fee warning 10000"])
+        self.assertEqual([True, True, False], [seen["can pay " + text] for text in ("1000000", "1000.0", "10000")])
+        free = self.seen["fees"]
+        self.assertEqual("ETA,Mempool,Feerate,Manual", free["fee methods"])
+        self.assertIn("requires a higher fee", free["fee warning 10000"])
+        self.assertTrue(free["can pay 10000"])  # Electrum only warns
+
     def test_wizard_offers_no_segwit(self):
         legacy, segwit = (self.seen[setting] for setting in ("argentum", "segwit"))
         for seen, two_factors, seed_type in ((legacy, False, "standard"), (segwit, True, "segwit")):
@@ -3772,7 +3926,7 @@ class TestPhonePages(argentumTestCase):
             chosen = seen[page + ", chosen"]
             self.assertEqual((script, path), (chosen["script_type"], chosen["derivation_path"]))
 
-    def test_no_fee_choice(self):
+    def test_no_fee_targets(self):
         for setting, choice in (("argentum", False), ("fees", True)):
             seen = self.seen[setting]
             with self.subTest(setting=setting):

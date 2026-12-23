@@ -17,7 +17,8 @@ Item {
     property string feeRateLabel: qsTr('Fee rate')
 
     property bool showTxInfo: true
-    property bool showPicker: !Network.hasFlatFeerate
+    property bool showPicker: true
+    property bool showSlider: showPicker && !Network.hasFlatFeerate  // argentum: with one flat fee there are no targets to slide to
     property bool allowPickerAbsFees: true
     property bool allowPickerFeeRates: true
 
@@ -76,14 +77,14 @@ Item {
             Layout.preferredWidth: 1
             text: targetLabel
             color: Material.accentColor
-            visible: showPicker && !manualFeeEntry
+            visible: showSlider && !manualFeeEntry
         }
 
         Label {
             Layout.fillWidth: true
             Layout.preferredWidth: 2
             text: finalizer.target
-            visible: showPicker && !manualFeeEntry
+            visible: showSlider && !manualFeeEntry
         }
 
         RowLayout {
@@ -93,6 +94,7 @@ Item {
 
             Slider {
                 id: feeslider
+                visible: showSlider
                 Layout.fillWidth: true
                 leftPadding: constants.paddingMedium
                 enabled: !manualFeeEntry

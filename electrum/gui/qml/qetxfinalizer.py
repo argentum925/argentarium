@@ -15,7 +15,7 @@ from electrum.util import (
     NotEnoughFunds, profiler, quantize_feerate, UserFacingException, NoDynamicFeeEstimates, event_listener
 )
 from electrum.wallet import CannotBumpFee, CannotDoubleSpendTx, CannotCPFP, BumpFeeStrategy, sweep_preparations
-from electrum import keystore
+from electrum import constants, keystore
 from electrum.plugin import run_hook
 from electrum.fee_policy import FeePolicy, FeeMethod
 from electrum.network import NetworkException
@@ -368,7 +368,8 @@ class TxFeeSlider(FeeSlider):
             })
         self.outputs = outputs
 
-    def update_fee_warning_from_tx(self, *, tx: PartialTransaction, invoice_amt: Optional[int]):
+    def update_fee_warning_from_tx(self, *, tx: PartialTransaction, invoice_amt: Optional[int]) -> bool:
+        """argentum: returns whether the fee is high enough to pay. Without a flat fee the user only gets the warning."""
         if invoice_amt is None:
             invoice_amt = sum([txo.value for txo in tx.outputs() if not txo.is_mine])
             if invoice_amt == 0:
@@ -378,8 +379,10 @@ class TxFeeSlider(FeeSlider):
         if fee_warning_tuple:
             allow_send, long_warning, short_warning = fee_warning_tuple
             self.warning = _('Warning') + ': ' + long_warning
+            return allow_send or constants.net.FLAT_FEERATE is None
         else:
             self.warning = ''
+            return True
 
     def save_config(self):
         if self._fee_method == FeeSlider.FSMethod.MANUAL:
@@ -526,7 +529,7 @@ class QETxFinalizer(TxFeeSlider):
             x_fee_address, x_fee_amount = x_fee
             self.extraFee = QEAmount(amount_sat=x_fee_amount)
 
-        self.update_fee_warning_from_tx(tx=tx, invoice_amt=amount)
+        fee_ok = self.update_fee_warning_from_tx(tx=tx, invoice_amt=amount)
 
         if self._amount.isMax and not self.warning:
             if reserve_sats := self._wallet.wallet.tx_keeps_ln_utxo_reserve(
@@ -540,7 +543,7 @@ class QETxFinalizer(TxFeeSlider):
                     .format(reserve_str)
                 ])
 
-        self._valid = True
+        self._valid = fee_ok
         self.validChanged.emit()
 
     @pyqtSlot()
@@ -1211,10 +1214,10 @@ class QETxSweepFinalizer(QETxFinalizer):
         self.effectiveAmountChanged.emit()
 
         self.update_from_tx(tx)
-        self.update_fee_warning_from_tx(tx=self._tx, invoice_amt=amount)
-
-        self._valid = True
+        self._valid = self.update_fee_warning_from_tx(tx=self._tx, invoice_amt=amount)
         self.validChanged.emit()
+        if not self._valid:
+            return
 
         self.on_signed_tx(False, tx)
 

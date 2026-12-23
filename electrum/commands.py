@@ -64,7 +64,7 @@ from .invoices import Invoice, PR_PAID, PR_UNPAID, PR_EXPIRED
 from .synchronizer import Notifier
 from .wallet import (
     Abstract_Wallet, create_new_wallet, restore_wallet_from_text, Deterministic_Wallet, BumpFeeStrategy,
-    Imported_Wallet
+    Imported_Wallet, raise_if_fee_below_minimum
 )
 from .address_synchronizer import TX_HEIGHT_LOCAL
 from .mnemonic import Mnemonic
@@ -998,6 +998,7 @@ class Commands(Logger):
             rbf=rbf,
             locktime=locktime,
         )
+        raise_if_fee_below_minimum(tx)
         if not unsigned:
             wallet.sign_transaction(tx, password)
         result = tx.serialize()

@@ -7,7 +7,7 @@ from typing import Optional
 from electrum.gui import BaseElectrumGui
 from electrum import util
 from electrum import WalletStorage, Wallet
-from electrum.wallet import Abstract_Wallet
+from electrum.wallet import Abstract_Wallet, raise_if_fee_below_minimum
 from electrum.wallet_db import WalletDB
 from electrum.util import format_satoshis, EventListener, event_listener
 from electrum.bitcoin import is_address, COIN
@@ -215,6 +215,7 @@ class ElectrumGui(BaseElectrumGui, EventListener):
                 outputs=[PartialTxOutput.from_address_and_value(self.str_recipient, amount)],
                 fee_policy=FixedFeePolicy(fee),
             )
+            raise_if_fee_below_minimum(tx)
             self.wallet.sign_transaction(tx, password)
         except Exception as e:
             print(repr(e))
