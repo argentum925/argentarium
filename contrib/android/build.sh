@@ -78,8 +78,8 @@ else
 fi
 
 if [[ "$3" == "release" ]] ; then
-    info "'release' mode selected. mounting ~/.keystore inside container."
-    DOCKER_RUN_FLAGS="$DOCKER_RUN_FLAGS -v $HOME/.keystore:/home/user/.keystore"
+    info "'release' mode selected. mounting argentarium-android.keystore inside container."
+    DOCKER_RUN_FLAGS="$DOCKER_RUN_FLAGS -v $HOME/argentarium-android.keystore:/keystore"
 fi
 if sh -c ": >/dev/tty" >/dev/null 2>/dev/null; then
     info "/dev/tty is available and usable"

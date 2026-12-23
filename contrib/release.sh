@@ -78,7 +78,7 @@ if [ ! -z "$RELEASEMANAGER" ] ; then
     echo -n "Code signing passphrase:"
     read -s password
     # tests password against keystore
-    keytool -list -storepass $password
+    keytool -list -keystore "$HOME/argentarium-android.keystore" -storepass $password
     # the same password is used for windows signing
     export WIN_SIGNING_PASSWORD=$password
 fi
