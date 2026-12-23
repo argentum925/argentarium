@@ -338,7 +338,7 @@ class argentumMainnet(AbstractNet):
     BIP21_URI_SCHEME = "argentum"
     OPENALIAS_PREFIX = "arg"  # never "btc": a Bitcoin P2SH address is also a valid address here
     MESSAGE_PREFIX = b"Argentum Signed Message:\n"
-    UPDATE_CHECK_URL = None
+    UPDATE_CHECK_URL = "https://raw.githubusercontent.com/argentum925/argentarium/refs/heads/master/version"
     WIF_PREFIX = 0x97  # 151
     ADDRTYPE_P2PKH = 23  # addresses start with "A"
     ADDRTYPE_P2SH = 5

@@ -21,16 +21,16 @@ from electrum._vendor.distutils.version import StrictVersion
 
 
 class UpdateCheck(QDialog, Logger):
-    download_url = "https://electrum.org/#download"
+    download_url = constants.GIT_REPO_URL + "/releases"
 
+    # argentum fork: argentum addresses. Released wallets believe only these, so keep an address here after a change of key.
     VERSION_ANNOUNCEMENT_SIGNING_KEYS = (
-        "13xjmVAB1EATPP8RshTE8S8sNwwSUM9p1P",  # ThomasV (since 3.3.4)
-        "1Nxgk6NTooV4qZsX5fdqQwrLjYcsQZAfTg",  # ghost43 (since 4.1.2)
+        "AGSjFkRPh6mjYZdC5WgKDrgd627L3yfXFV",  # Plutus47 (since 4.9.0)
     )
 
     def __init__(self, *, latest_version=None):
         QDialog.__init__(self)
-        self.setWindowTitle('Electrum - ' + _('Update Check'))
+        self.setWindowTitle('argentarium - ' + _('Update Check'))
         self.content = QVBoxLayout()
         self.content.setContentsMargins(*[10]*4)
 
@@ -128,7 +128,7 @@ class UpdateCheckThread(QThread, Logger):
                     msg = version_num.encode('utf-8')
                     if verify_usermessage_with_address(
                         address=address, sig65=sig, message=msg,
-                        net=constants.BitcoinMainnet
+                        net=constants.argentumMainnet
                     ):
                         self.logger.info(f"valid sig for version announcement '{version_num}' from address '{address}'")
                         break

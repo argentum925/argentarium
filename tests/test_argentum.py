@@ -31,6 +31,7 @@ import dns.rrset
 import electrum_ecc as ecc
 
 from electrum import argpow, auxpow, bip21, bip32, bitcoin, blockchain, constants, fee_policy, invoices, keystore, mnemonic, segwit_addr, util, verifier, version
+from electrum._vendor.distutils.version import StrictVersion
 from electrum.base_crash_reporter import BaseCrashReporter
 from electrum.bip39_recovery import account_discovery
 from electrum.bitcoin import COIN
@@ -170,7 +171,7 @@ class TestNetwork(argentumTestCase):
         self.assertTrue(bitcoin.verify_usermessage_with_address(addr, own, b"Trust no one"))
 
     def test_message_prefix_follows_the_requested_network(self):
-        # the update checker verifies Bitcoin signatures while another network is active
+        # the update checker verifies argentum signatures, whatever network is active
         key = ecc.ECPrivkey(b'\x01' * 32)
         constants.BitcoinMainnet.set_as_network()
         sig = bitcoin.ecdsa_sign_usermessage(key, "x", is_compressed=True)
@@ -560,6 +561,7 @@ class TestFees(argentumTestCase):
             util.create_and_start_event_loop()
             config = SimpleConfig({"electrum_path": folder, "offline": True, "cmd": "gui"})
             config.WALLET_SPEND_CONFIRMED_ONLY = False
+            config.AUTOMATIC_CENTRALIZED_UPDATE_CHECKS = False  # else the first window asks
             gui = ElectrumGui(config=config, daemon=Daemon(config, listen_jsonrpc=False), plugins=Plugins(config, "qt"))
             from electrum import mnemonic
             seed = mnemonic.Mnemonic("en").make_seed(seed_type="standard")
@@ -3046,10 +3048,154 @@ class TestAuxPow(argentumTestCase):
             auxpow.parse(coinbase[:4] + b"\x00\x02" + coinbase[4:] + bytes(200))
 
 
+class TestUpdateCheck(argentumTestCase):
+    # Real: UpdateCheckThread with its download, and the window. Stand-ins: a server on this computer, a key made for the test.
+
+    KEY = ecc.ECPrivkey(b"\x07" * 32)
+    ADDRESS = bitcoin.pubkey_to_address("p2pkh", KEY.get_public_key_hex(), net=constants.argentumMainnet)
+
+    def announcement(self, version_num, *, signed=None, key=KEY, address=ADDRESS, net=constants.argentumMainnet):
+        with mock.patch.object(constants, "net", net):
+            sig = bitcoin.ecdsa_sign_usermessage(key, signed or version_num, is_compressed=True)
+        return json.dumps({"version": version_num, "signatures": {address: base64.b64encode(sig).decode("ascii")}})
+
+    async def ask(self, body, *, status=200, keys=(ADDRESS,)):
+        """What the wallet makes of an answer: the version, or None if it does not believe the answer."""
+        try:
+            from PyQt6.QtCore import Qt
+            from electrum.gui.qt import update_checker
+        except ImportError as e:
+            self.skipTest(f"no desktop gui: {e!r}")
+        app = aiohttp.web.Application()
+        app.router.add_get("/version", lambda request: aiohttp.web.Response(text=body, status=status))
+        runner = aiohttp.web.AppRunner(app)
+        await runner.setup()
+        site = aiohttp.web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        try:
+            with mock.patch.object(constants.net, "UPDATE_CHECK_URL", f"http://127.0.0.1:{port}/version"), \
+                    mock.patch.object(update_checker.UpdateCheck, "VERSION_ANNOUNCEMENT_SIGNING_KEYS", keys):
+                thread, got = update_checker.UpdateCheckThread(), []
+                thread.network = SimpleNamespace(proxy=None, asyncio_loop=asyncio.get_running_loop())
+                thread.checked.connect(got.append, Qt.ConnectionType.DirectConnection)
+                thread.failed.connect(lambda: got.append(None), Qt.ConnectionType.DirectConnection)
+                await asyncio.to_thread(thread.run)
+        finally:
+            await runner.cleanup()
+        self.assertEqual(1, len(got))
+        return got[0] and str(got[0])
+
+    async def test_only_a_signed_version_is_believed(self):
+        good = self.announcement("99.0.1")
+        for net in (constants.argentumMainnet, constants.argentumTestnet, constants.argentumRegtest):  # one file for all
+            net.set_as_network()
+            with self.subTest(net=net.NET_NAME):
+                self.assertEqual("99.0.1", await self.ask(good))
+        constants.argentumMainnet.set_as_network()
+        other = ecc.ECPrivkey(b"\x08" * 32)
+        other_address = bitcoin.pubkey_to_address("p2pkh", other.get_public_key_hex())
+        for name, body in (
+                ("another version was signed", self.announcement("99.0.1", signed="4.9.0")),
+                ("signed with another key", self.announcement("99.0.1", key=other)),
+                ("another address", self.announcement("99.0.1", key=other, address=other_address)),
+                ("signed as a Bitcoin message", self.announcement("99.0.1", net=constants.BitcoinMainnet)),
+                ("no signature", json.dumps({"version": "99.0.1", "signatures": {}})),
+                ("not a version", self.announcement("99.0.1 or newer")),
+                ("not json", "<html></html>")):
+            with self.subTest(name):
+                self.assertIsNone(await self.ask(body))
+        self.assertIsNone(await self.ask("404: Not Found", status=404))
+        self.assertIsNone(await self.ask(good, keys=()))
+
+    def test_nothing_leads_to_electrum(self):
+        try:
+            from electrum.gui.qt.update_checker import UpdateCheck
+        except ImportError as e:
+            self.skipTest(f"no desktop gui: {e!r}")
+        repo = "https://github.com/argentum925/argentarium"
+        self.assertEqual(repo + "/releases", UpdateCheck.download_url)
+        self.assertEqual(repo.replace("github.com", "raw.githubusercontent.com") + "/refs/heads/master/version",
+                         constants.net.UPDATE_CHECK_URL)
+        for address in UpdateCheck.VERSION_ANNOUNCEMENT_SIGNING_KEYS:
+            self.assertEqual(constants.net.ADDRTYPE_P2PKH, bitcoin.b58_address_to_hash160(address)[0])
+
+    async def test_our_announcement_is_believed(self):
+        # the file that wallets download, with the addresses that are in the wallet: a wrong one would go unnoticed
+        from electrum.gui.qt.update_checker import UpdateCheck
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "version"), encoding="utf-8") as f:
+            body = f.read()
+        believed = await self.ask(body, keys=UpdateCheck.VERSION_ANNOUNCEMENT_SIGNING_KEYS)
+        self.assertIsNotNone(believed)
+        self.assertEqual(StrictVersion(json.loads(body)["version"]), StrictVersion(believed))  # 4.9.0 is 4.9 to the wallet
+
+    def test_window_tells_about_a_new_version(self):
+        # the real window, in a process of its own, with a wallet that has not chosen yet if it wants the check
+        code = """if 1:
+            import os, sys, threading, time
+            try:
+                from PyQt6.QtWidgets import QApplication
+                from electrum.gui.qt import ElectrumGui, main_window, update_checker
+            except ImportError as e:
+                sys.exit(f"no desktop gui: {e!r}")
+            from types import SimpleNamespace
+            from unittest import mock
+            from electrum import mnemonic, util
+            from electrum._vendor.distutils.version import StrictVersion
+            from electrum.daemon import Daemon
+            from electrum.plugin import Plugins
+            from electrum.simple_config import SimpleConfig
+            from electrum.wallet import restore_wallet_from_text
+            sys.excepthook = lambda *args: (sys.__excepthook__(*args), sys.stderr.flush(), os._exit(1))
+            threading.Timer(50, os._exit, (2,)).start()  # a question box would wait for an answer
+            folder, answer, latest = sys.argv[1:]
+            loop = util.create_and_start_event_loop()[0]
+            async def info(self):
+                return StrictVersion(latest)
+            update_checker.UpdateCheckThread.get_update_info = info  # the test above runs the real one
+            update_checker.Network = SimpleNamespace(get_instance=lambda: SimpleNamespace(asyncio_loop=loop))
+            question = main_window.ElectrumWindow.question = mock.Mock(return_value=answer == "yes")
+            config = SimpleConfig({"electrum_path": folder, "offline": True, "cmd": "gui"})
+            gui = ElectrumGui(config=config, daemon=Daemon(config, listen_jsonrpc=False), plugins=Plugins(config, "qt"))
+            seed = mnemonic.Mnemonic("en").make_seed(seed_type="standard")
+            path = os.path.join(folder, "wallet")
+            window = gui._create_window_for_wallet(restore_wallet_from_text(seed, path=path, config=config, gap_limit=2)["wallet"])
+            if window._update_check_thread:
+                window._update_check_thread.wait()
+            QApplication.processEvents()
+            print("asked", question.call_count, "chosen", config.AUTOMATIC_CENTRALIZED_UPDATE_CHECKS)
+            button = window.update_check_button
+            print("button", not button.isHidden(), button.text())
+            if not button.isHidden():
+                button.click()
+                dialog = gui._update_check
+                print("dialog", dialog.windowTitle(), "|", dialog.detail_label.text())
+            print("menu", "&Check for updates" in [a.text() for a in window.help_menu.actions()])
+            sys.stdout.flush()
+            os._exit(0)
+        """
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        link = "https://github.com/argentum925/argentarium/releases"
+        news = ["button True Update to argentarium 99.0.1 is available",
+                f"dialog argentarium - Update Check | You can download the new version from <a href='{link}'>{link}</a>."]
+        for answer, latest, want in (
+                ("yes", "99.0.1", ["asked 1 chosen True", *news, "menu True"]),
+                ("yes", version.ELECTRUM_VERSION, ["asked 1 chosen True", "button False ", "menu True"]),
+                ("no", "99.0.1", ["asked 1 chosen False", "button False ", "menu True"])):
+            folder = os.path.join(self.unittest_base_path, f"{answer}-{latest}")
+            os.mkdir(folder)
+            r = subprocess.run([sys.executable, "-B", "-c", code, folder, answer, latest], cwd=root, capture_output=True, text=True,
+                               timeout=60, env=dict(os.environ, QT_QPA_PLATFORM="offscreen"))
+            if "no desktop gui" in r.stderr:
+                self.skipTest(r.stderr)
+            with self.subTest(answer=answer, latest=latest):
+                self.assertEqual(0, r.returncode, r.stderr[-2000:])
+                self.assertEqual(want, r.stdout.splitlines()[-len(want):])
+
+
 class TestGuiHelpers(argentumTestCase):
 
-    def test_update_check_does_not_offer_bitcoin_electrum(self):
-        self.assertIsNone(constants.net.UPDATE_CHECK_URL)
+    def test_bug_reports_do_not_go_to_electrum(self):
         self.assertNotIn("spesmilo", constants.GIT_REPO_ISSUES_URL)
 
     def test_qml_amount_field(self):
@@ -3630,6 +3776,7 @@ class TestNoLightning(argentumTestCase):
             util.create_and_start_event_loop()
             config = SimpleConfig({"electrum_path": sys.argv[1], "offline": True, "cmd": "gui"})
             config.GUI_QT_SHOW_TAB_CHANNELS = True  # a user can have switched it on
+            config.AUTOMATIC_CENTRALIZED_UPDATE_CHECKS = False  # else the first window asks
             gui = ElectrumGui(config=config, daemon=Daemon(config, listen_jsonrpc=False), plugins=Plugins(config, "qt"))
             seed = mnemonic.Mnemonic("en").make_seed(seed_type="standard")
             path = os.path.join(sys.argv[1], "wallet")
@@ -4225,6 +4372,7 @@ class TestNames(argentumTestCase):
             patch = qt_util.ColorScheme.update_from_widget
             # stand-in for the package qdarkstyle, which may be missing: only the outcome, a dark theme
             qt_util.ColorScheme.update_from_widget = staticmethod(lambda widget, force_dark=False: patch(widget, force_dark=dark))
+            config.AUTOMATIC_CENTRALIZED_UPDATE_CHECKS = False  # else the first window asks
             gui = ElectrumGui(config=config, daemon=Daemon(config, listen_jsonrpc=False), plugins=plugins)
             seed = mnemonic.Mnemonic("en").make_seed(seed_type="standard")
             path = os.path.join(folder, "wallet")
