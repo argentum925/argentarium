@@ -246,7 +246,7 @@ class SimpleConfig(Logger):
 
     def get_selected_chain(self) -> Type[constants.AbstractNet]:
         selected_chains = [
-            chain for chain in constants.NETS_LIST
+            chain for chain in constants.nets_to_choose()
             if self.get(chain.config_key())]
         if selected_chains:
             # note: if multiple are selected, we just pick one deterministically random

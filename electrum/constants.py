@@ -32,7 +32,7 @@ from .argpow import DigiShieldParams
 
 from .lntransport import LNPeerAddr
 from .util import inv_dict, all_subclasses, classproperty
-from . import bitcoin
+from . import bitcoin, is_local
 
 
 def read_json(filename, default=None):
@@ -182,7 +182,7 @@ class AbstractNet:
 
 
 class BitcoinMainnet(AbstractNet):
-    # Kept for Electrum's own test suite. argentum is the default network (see argentumMainnet).
+    # Kept for the tests with Bitcoin data. argentum is the default network (see argentumMainnet).
 
     NET_NAME = "mainnet"
     TESTNET = False
@@ -471,6 +471,12 @@ assert len(NETS_LIST) == len(set([chain.NET_NAME for chain in NETS_LIST])), "NET
 assert len(NETS_LIST) == len(set([chain.datadir_subdir() for chain in NETS_LIST])), "datadir must be unique for each concrete AbstractNet"
 assert len(NETS_LIST) == len(set([chain.cli_flag() for chain in NETS_LIST])), "cli_flag must be unique for each concrete AbstractNet"
 assert len(NETS_LIST) == len(set([chain.config_key() for chain in NETS_LIST])), "config_key must be unique for each concrete AbstractNet"
+
+
+def nets_to_choose() -> Sequence[Type[AbstractNet]]:
+    """argentum: the networks a user can choose. Only a run from the source has the Bitcoin networks, for the tests with Bitcoin data."""
+    return NETS_LIST if is_local else tuple(chain for chain in NETS_LIST if issubclass(chain, argentumMainnet))
+
 
 # don't import net directly, import the module instead (so that net is singleton)
 net = argentumMainnet  # type: Type[AbstractNet]

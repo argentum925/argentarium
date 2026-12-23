@@ -39,7 +39,7 @@ from electrum.bitcoin import COIN
 from electrum.blockchain import Blockchain, BlockchainManager, InvalidHeader, deserialize_header, hash_header, \
     hash_raw_header, pad_header
 from electrum.crypto import sha256d
-from electrum.commands import Commands
+from electrum.commands import Commands, get_parser, get_simple_parser
 from electrum.fee_policy import FeePolicy
 from electrum.interface import _to_basic_header, ChainResolutionMode, GracefulDisconnect, Interface, PaddedRSTransport, PREFERRED_NETWORK_PROTOCOL, RequestCorrupted, ServerAddr
 from electrum.network import filter_version, is_valid_host, is_valid_port, Network, pick_random_server
@@ -115,6 +115,61 @@ class TestNetwork(argentumTestCase):
         config = SimpleConfig({'electrum_path': self.electrum_path})
         self.assertIs(constants.argentumMainnet, config.get_selected_chain())
         self.assertIsNone(constants.argentumMainnet.datadir_subdir())
+
+    def test_finished_app_offers_no_bitcoin_network(self):
+        # an app is its code without the desktop file beside it. Real: the start file, the command line, the settings file,
+        # in processes of their own. Control: the same code run from the source, where the tests with Bitcoin data need the networks
+        source = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        app = os.path.join(self.electrum_path, "app")
+        os.mkdir(app)
+        shutil.copy(os.path.join(source, "run_argentarium"), app)
+        os.symlink(os.path.join(source, "electrum"), os.path.join(app, "electrum"), target_is_directory=True)
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "APPIMAGE", "ANDROID_DATA")}
+
+        def run(folder, name, *args):
+            data = os.path.join(self.electrum_path, name)
+            os.makedirs(data, exist_ok=True)
+            r = subprocess.run([sys.executable, "-B", os.path.join(folder, "run_argentarium"), "-D", data, "--offline", *args],
+                               env=env, capture_output=True, text=True, timeout=60)
+            return r, sorted(os.listdir(data))
+
+        argentum = {"argentum", "argtestnet", "argregtest"}
+        for folder, name, offered in ((app, "app", argentum), (source, "source", {net.cli_flag() for net in constants.NETS_LIST})):
+            with self.subTest(run_from=name):
+                r, _ = run(folder, name + "-help", "--help")
+                self.assertEqual(offered, set(re.findall(r"^  --(\w+) +Use \w+ chain$", r.stdout, re.M)), r.stderr[-500:])
+                r, _ = run(folder, name + "-argtestnet", "--argtestnet", "create")
+                self.assertEqual(0, r.returncode, r.stderr[-500:])
+                r, files = run(folder, name + "-testnet", "--testnet", "create")
+                if name == "app":
+                    self.assertEqual(2, r.returncode)
+                    self.assertIn("unrecognized arguments: --testnet", r.stderr)
+                    self.assertNotIn("testnet", files)
+                else:
+                    self.assertEqual(0, r.returncode, r.stderr[-500:])
+                    self.assertIn("testnet", files)
+        # an entry in the settings file does not open one either
+        config = os.path.join(self.electrum_path, "app-config")
+        os.mkdir(config)
+        with open(os.path.join(config, "config"), "w", encoding="utf-8") as f:
+            json.dump({"testnet": True, "config_version": 3}, f)
+        r, _ = run(app, "app-config", "create")
+        self.assertEqual(0, r.returncode, r.stderr[-500:])
+        r, _ = run(app, "app-config", "listaddresses")
+        self.assertEqual({"A"}, {address[0] for address in json.loads(r.stdout)})
+
+    def test_bitcoin_networks_are_only_for_the_source(self):
+        # every network, in the two places that choose one. Stand-in: "is_local", which the test above has for real
+        for local in (False, True):
+            for net in constants.NETS_LIST:
+                offered = local or net.NET_NAME.startswith("arg")
+                with self.subTest(net=net.NET_NAME, from_source=local), mock.patch.object(constants, "is_local", local):
+                    config = SimpleConfig({"electrum_path": self.electrum_path, net.config_key(): True})
+                    self.assertIs(net if offered else constants.argentumMainnet, config.get_selected_chain())
+                    options, left = get_simple_parser().parse_args([f"--{net.cli_flag()}"])
+                    self.assertEqual(offered, bool(getattr(options, net.config_key(), False)))
+                    known, unknown = get_parser().parse_known_args([f"--{net.cli_flag()}", "version"])
+                    self.assertEqual([] if offered else [f"--{net.cli_flag()}"], unknown)
 
     def test_data_folder(self):
         # its own, or it would open the wallets of Bitcoin's Electrum
@@ -545,7 +600,7 @@ class TestFees(argentumTestCase):
             import os, sys, threading
             from unittest import mock
             try:
-                from PyQt6.QtWidgets import QDialog, QMessageBox
+                from PyQt6.QtWidgets import QDialog, QLabel, QMessageBox
                 from electrum.gui.qt import ElectrumGui
                 from electrum.gui.qt.wizard.server_connect import QEServerConnectWizard
             except ImportError as e:
@@ -563,7 +618,9 @@ class TestFees(argentumTestCase):
             plugins = Plugins(config, "qt")
             gui = ElectrumGui(config=config, daemon=Daemon(config, listen_jsonrpc=False), plugins=plugins)
             sys.excepthook = lambda *args: (sys.__excepthook__(*args), sys.stderr.flush(), os._exit(1))
+            seen = []
             def hand(dialog):
+                seen.append(dialog)
                 dialog.show()
                 gui.app.processEvents()
                 assert not dialog.grab().isNull()
@@ -588,6 +645,9 @@ class TestFees(argentumTestCase):
             print("donation goes to the address", address in window.send_tab.payto_e.line_edit.text(), window.send_tab.message_e.text())
             window.settings_dialog()
             window.change_password_dialog()
+            window.wallet.update_password(None, "password", encrypt_storage=False)
+            window.change_password_dialog()
+            print("it says that the file is not encrypted", any("not encrypted" in label.text() for label in seen[-1].findChildren(QLabel)))
             key = bitcoin.serialize_privkey(bytes([7]) * 32, True, "p2pkh")
             gui._create_window_for_wallet(wallet("key", key)).do_import_privkey()
             wizard = QEServerConnectWizard(config, gui.app, plugins, gui.daemon)
@@ -606,6 +666,8 @@ class TestFees(argentumTestCase):
                           "donation goes to the address True donation for server",
                           "opened SettingsDialog | Preferences",
                           "opened ChangePasswordDialogForSW | Change Password",
+                          "opened ChangePasswordDialogForSW | Change Password",
+                          "it says that the file is not encrypted True",
                           "opened WindowModalDialog | Import private keys",
                           "opened QEServerConnectWizard | argentarium"], r.stdout.splitlines())
 
@@ -858,7 +920,7 @@ class TestFees(argentumTestCase):
         for net, refused in ((constants.argentumMainnet, True), (constants.BitcoinMainnet, False)):
             net.set_as_network()
             wallet, tx, outputs = await self._sent_payment()
-            for fee, too_low in ((10_000, True), (45_200, False)):
+            for fee, too_low in ((100, True), (10_000, True), (45_200, False)):  # 100 is too low for Bitcoin's servers too
                 with self.subTest(net=net.NET_NAME, fee=fee):
                     page, ready = QETxSweepFinalizer(), []
                     page.finished.connect(lambda *args, ready=ready: ready.append(args))
@@ -884,7 +946,7 @@ class TestFees(argentumTestCase):
         for net, refused in ((constants.argentumMainnet, True), (constants.BitcoinMainnet, False)):
             net.set_as_network()
             wallet, tx, outputs = await self._sent_payment()
-            for fee, too_low in ((10_000, True), (45_200, False)):
+            for fee, too_low in ((100, True), (10_000, True), (45_200, False)):  # 100 is too low for Bitcoin's servers too
                 with self.subTest(net=net.NET_NAME, fee=fee):
                     page = QETxFinalizer()
                     self.addCleanup(delete_qobject, page)
@@ -894,8 +956,7 @@ class TestFees(argentumTestCase):
                     page.update()
                     self.assertEqual(fee, page._tx.get_fee())
                     self.assertEqual(not (refused and too_low), page.valid)
-                    if refused and too_low:
-                        self.assertTrue(page.warning)
+                    self.assertEqual(refused and too_low or fee == 100, bool(page.warning))
 
     async def test_child_payment_is_kept_in_the_wallet_code(self):
         # no button offers it where the fee is flat, but a child can still pay more for its unconfirmed parent

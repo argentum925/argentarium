@@ -2511,7 +2511,7 @@ def add_global_options(parser, suppress=False):
     group.add_argument(
         "-P", "--portable", action="store_true", dest="portable", default=False,
         help=argparse.SUPPRESS if suppress else "Use local 'argentarium_data' directory")
-    for chain in constants.NETS_LIST:
+    for chain in constants.nets_to_choose():
         group.add_argument(
             f"--{chain.cli_flag()}", action="store_true", dest=chain.config_key(), default=False,
             help=argparse.SUPPRESS if suppress else f"Use {chain.NET_NAME} chain")
@@ -2549,7 +2549,7 @@ def get_simple_parser():
     parser = PassThroughOptionParser()
     parser.add_option("-D", "--dir", dest="electrum_path", help="argentarium directory")
     parser.add_option("-P", "--portable", action="store_true", dest="portable", default=False, help="Use local 'argentarium_data' directory")
-    for chain in constants.NETS_LIST:
+    for chain in constants.nets_to_choose():
         parser.add_option(f"--{chain.cli_flag()}", action="store_true", dest=chain.config_key(), default=False, help=f"Use {chain.NET_NAME} chain")
     return parser
 
