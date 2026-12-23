@@ -204,11 +204,11 @@ class TestNetwork(argentumTestCase):
                 self.assertEqual(taken, PaymentIdentifier(None, link).type == PaymentIdentifierType.BIP21)
             with self.subTest(scheme=scheme, place="phone"):
                 app = mock.Mock(_app_started=True)
-                QEAppController.on_new_intent(app, mock.Mock(getDataString=lambda: link, getScheme=lambda: scheme))
+                QEAppController.on_new_intent(app, mock.Mock(getDataString=mock.Mock(return_value=link), getScheme=mock.Mock(return_value=scheme)))
                 self.assertEqual(opened, app.uriReceived.emit.call_args_list)
             with self.subTest(scheme=scheme, place="camera"):
                 window = mock.Mock()
-                with mock.patch.object(main_window, "scan_qrcode_from_camera", lambda *, callback, **kwargs: callback(True, "", link)):
+                with mock.patch.object(main_window, "scan_qrcode_from_camera", lambda *, callback, link=link, **kwargs: callback(True, "", link)):
                     main_window.ElectrumWindow.read_tx_from_qrcode(window)
                 self.assertEqual(opened, window.handle_payment_identifier.call_args_list)
 
@@ -247,7 +247,7 @@ class TestNetwork(argentumTestCase):
         # Real: Interface.get_donation_address. Stand-in: the session. Control: a link for Bitcoin is not taken.
         addr = "AGeuPifcou5qeZCTF7vYhpXKGPK83Yaunj"
         for sent, taken in ((addr, addr), (f"argentum:{addr}", addr), (f"bitcoin:{addr}", "")):
-            async def send_request(method):
+            async def send_request(method, sent=sent):
                 return sent
             interface = SimpleNamespace(session=SimpleNamespace(send_request=send_request), logger=logging.getLogger("test"))
             with self.subTest(sent=sent):
@@ -538,6 +538,77 @@ class TestFees(argentumTestCase):
                 window.add_tx_stats(QVBoxLayout(window))
                 self.assertEqual(shown, not window.rbf_label.isHidden())
 
+    def test_desktop_windows_open(self):
+        # the windows with a change for argentum that no other test opens: a mistake in one closes the app. Real: the main window,
+        # its windows and the wallets, in a process of its own. Stand-ins: a hand that looks at each and cancels it, the network
+        code = """if 1:
+            import os, sys, threading
+            from unittest import mock
+            try:
+                from PyQt6.QtWidgets import QDialog, QMessageBox
+                from electrum.gui.qt import ElectrumGui
+                from electrum.gui.qt.wizard.server_connect import QEServerConnectWizard
+            except ImportError as e:
+                sys.exit(f"no desktop gui: {e!r}")
+            from electrum import bitcoin, mnemonic, util
+            from electrum.daemon import Daemon
+            from electrum.plugin import Plugins
+            from electrum.simple_config import SimpleConfig
+            from electrum.wallet import restore_wallet_from_text
+            threading.Timer(50, os._exit, (2,)).start()  # a window that waits for an answer
+            folder = sys.argv[1]
+            util.create_and_start_event_loop()
+            config = SimpleConfig({"electrum_path": folder, "offline": True, "cmd": "gui"})
+            config.AUTOMATIC_CENTRALIZED_UPDATE_CHECKS = False  # else the first window asks
+            plugins = Plugins(config, "qt")
+            gui = ElectrumGui(config=config, daemon=Daemon(config, listen_jsonrpc=False), plugins=plugins)
+            sys.excepthook = lambda *args: (sys.__excepthook__(*args), sys.stderr.flush(), os._exit(1))
+            def hand(dialog):
+                dialog.show()
+                gui.app.processEvents()
+                assert not dialog.grab().isNull()
+                print("opened", type(dialog).__name__, "|", dialog.text() if isinstance(dialog, QMessageBox) else dialog.windowTitle())
+                dialog.reject()
+                return QDialog.DialogCode.Rejected
+            QDialog.exec = QMessageBox.exec = hand
+            def wallet(name, text):
+                return restore_wallet_from_text(text, path=os.path.join(folder, name), config=config, gap_limit=2)["wallet"]
+            window = gui._create_window_for_wallet(wallet("seed", mnemonic.Mnemonic("en").make_seed(seed_type="standard")))
+            window.show()
+            window.tabs.setCurrentWidget(window.history_tab)
+            gui.app.processEvents()
+            with mock.patch.object(window.wallet, "is_up_to_date", return_value=True):  # offline it never is
+                print("empty history", window.history_list.empty_line() != "", not window.history_list.viewport().grab().isNull())
+            address = bitcoin.pubkey_to_address("p2pkh", "02" * 33)
+            with mock.patch.object(window, "network", mock.Mock()) as network:  # some windows open only with one
+                window.sweep_key_dialog()
+                network.get_donation_address.return_value = address
+                network.get_parameters.return_value.server.host = "server"
+                window.donate_to_server()
+            print("donation goes to the address", address in window.send_tab.payto_e.line_edit.text(), window.send_tab.message_e.text())
+            window.settings_dialog()
+            window.change_password_dialog()
+            key = bitcoin.serialize_privkey(bytes([7]) * 32, True, "p2pkh")
+            gui._create_window_for_wallet(wallet("key", key)).do_import_privkey()
+            wizard = QEServerConnectWizard(config, gui.app, plugins, gui.daemon)
+            wizard.exec()
+            sys.stdout.flush()
+            os._exit(0)
+        """
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        r = subprocess.run([sys.executable, "-B", "-c", code, self.electrum_path], cwd=root, capture_output=True, text=True, timeout=60,
+                           env=dict(os.environ, QT_QPA_PLATFORM="offscreen"))
+        if "no desktop gui" in r.stderr:
+            self.skipTest(r.stderr)
+        self.assertEqual(0, r.returncode, r.stderr[-3000:])
+        self.assertEqual(["empty history True True",
+                          "opened WindowModalDialog | Sweep private keys",
+                          "donation goes to the address True donation for server",
+                          "opened SettingsDialog | Preferences",
+                          "opened ChangePasswordDialogForSW | Change Password",
+                          "opened WindowModalDialog | Import private keys",
+                          "opened QEServerConnectWizard | argentarium"], r.stdout.splitlines())
+
     def test_payment_from_the_desktop_window(self):
         # the real window, payment window and wallet, offline, in a process of its own. Stand-in: a hand that opens every tab
         # of the payment window and presses its button, and then opens the menu of the history
@@ -668,11 +739,15 @@ class TestFees(argentumTestCase):
     async def test_no_button_to_raise_the_fee_of_a_payment(self):
         # the wallet decides for the desktop and the phone. The desktop's menu: test_payment_from_the_desktop_window
         try:
+            from PyQt6.QtWidgets import QApplication
             from electrum.gui.qml.qeconfig import QEConfig
             from electrum.gui.qml.qetxdetails import QETxDetails
             from electrum.gui.qml.qewallet import QEWallet
+            from .qml.qt_util import delete_qobject
         except ImportError as e:
             self.skipTest(f"needs the phone gui: {e!r}")
+        app = QApplication.instance() or QApplication([])
+        self.addCleanup(lambda: app)  # runs last: the objects below are only freed while there is one
         for net, offered in ((constants.argentumMainnet, False), (constants.argentumTestnet, False),
                              (constants.argentumRegtest, False), (constants.BitcoinMainnet, True)):
             net.set_as_network()
@@ -681,8 +756,11 @@ class TestFees(argentumTestCase):
                 self.assertEqual(offered, wallet.get_tx_info(Transaction(tx.serialize())).can_cpfp)
                 with mock.patch.object(QEConfig, "instance", None):  # QEConfig allows one: leave none behind for other tests
                     config = QEConfig(wallet.config)
-                    page = QETxDetails()
-                    page.wallet = QEWallet(wallet)
+                    page, qewallet = QETxDetails(), QEWallet(wallet)
+                    for obj in (page, qewallet):  # else they keep the wallet, which test_daemon.py notices
+                        self.addCleanup(delete_qobject, obj)
+                        self.addCleanup(obj.unregister_callbacks)
+                    page.wallet = qewallet
                     page.txid = tx.txid()
                 self.assertTrue(page.inMempool)
                 self.assertEqual(offered, page.canBump or page.canCpfp)  # the "Bump fee..." button in TxDetails.qml
@@ -783,7 +861,7 @@ class TestFees(argentumTestCase):
             for fee, too_low in ((10_000, True), (45_200, False)):
                 with self.subTest(net=net.NET_NAME, fee=fee):
                     page, ready = QETxSweepFinalizer(), []
-                    page.finished.connect(lambda *args: ready.append(args))
+                    page.finished.connect(lambda *args, ready=ready: ready.append(args))
                     page._wallet, page._private_keys, page._txins_and_keys = mock.Mock(wallet=wallet), "keys", ([], {})
                     page._fee_policy, page._config = FeePolicy(f"fixed:{fee}"), wallet.config
                     payment = wallet.make_unsigned_transaction(outputs=outputs, fee_policy=page._fee_policy)
@@ -791,6 +869,33 @@ class TestFees(argentumTestCase):
                         page.update()
                     self.assertEqual(not (refused and too_low), page.valid)
                     self.assertEqual(page.valid, bool(ready))
+
+    async def test_phone_does_not_pay_less_than_the_flat_fee(self):
+        # the page of an ordinary payment. Real: the page, the wallet, the payment. Bitcoin: control
+        try:
+            from PyQt6.QtWidgets import QApplication
+            from electrum.gui.qml.qetxfinalizer import QETxFinalizer
+            from electrum.gui.qml.qetypes import QEAmount
+            from .qml.qt_util import delete_qobject
+        except ImportError as e:
+            self.skipTest(f"needs the phone gui: {e!r}")
+        app = QApplication.instance() or QApplication([])
+        self.addCleanup(lambda: app)  # runs last: the page is only freed while there is one
+        for net, refused in ((constants.argentumMainnet, True), (constants.BitcoinMainnet, False)):
+            net.set_as_network()
+            wallet, tx, outputs = await self._sent_payment()
+            for fee, too_low in ((10_000, True), (45_200, False)):
+                with self.subTest(net=net.NET_NAME, fee=fee):
+                    page = QETxFinalizer()
+                    self.addCleanup(delete_qobject, page)
+                    page._wallet, page._config, page._rbf = mock.Mock(wallet=wallet), wallet.config, False
+                    page._address, page._amount = outputs[0].address, QEAmount(amount_sat=outputs[0].value)
+                    page._fee_policy = FeePolicy(f"fixed:{fee}")
+                    page.update()
+                    self.assertEqual(fee, page._tx.get_fee())
+                    self.assertEqual(not (refused and too_low), page.valid)
+                    if refused and too_low:
+                        self.assertTrue(page.warning)
 
     async def test_child_payment_is_kept_in_the_wallet_code(self):
         # no button offers it where the fee is flat, but a child can still pay more for its unconfirmed parent
@@ -823,6 +928,16 @@ class TestCheckpoints(argentumTestCase):
                 self.assertTrue(is_valid_host(host))
                 self.assertTrue(is_valid_port(ports["s"]))
         self.assertIn(pick_random_server(allowed_protocols=[PREFERRED_NETWORK_PROTOCOL]).host, servers)
+
+    async def test_start_without_a_known_server(self):
+        # the test networks have no server in their lists: the wallet must start all the same, so that one can be typed in
+        for net, known in ((constants.argentumMainnet, True), (constants.argentumTestnet, False), (constants.argentumRegtest, False)):
+            net.set_as_network()
+            with self.subTest(net=net.NET_NAME):
+                self.assertEqual(known, bool(net.DEFAULT_SERVERS))
+                network = mock.Mock(config=SimpleConfig({"electrum_path": self.electrum_path}), _allowed_protocols={"s"})
+                Network._set_default_server(network)
+                self.assertEqual(known, network.default_server.host != "localhost")
 
     def test_other_networks_do_not_take_the_lists_of_mainnet(self):
         # the networks are subclasses of each other, and the lists are cached on the class
@@ -1623,7 +1738,7 @@ class TestDifficultyInChain(argentumChainCase):
                   if int.from_bytes(self.raws[h - self.FIRST][:4], "little") & blockchain.AUXPOW_VERSION_BIT)
         heights[mm] = "merge-mined"
         for bad, why in heights.items():
-            def wrong_bits(height, raw):
+            def wrong_bits(height, raw, bad=bad):
                 if height == bad:
                     raw[72] ^= 1  # lowest byte of nBits: another, still valid, target
             with self.subTest(why):
@@ -3549,7 +3664,7 @@ class TestLeftoversOfBitcoin(argentumTestCase):
                 config.FX_USE_EXCHANGE_RATE = setting
                 daemon = mock.Mock()
                 daemon.fx.config = config
-                daemon.fx.is_enabled = lambda: FxThread.is_enabled(daemon.fx)
+                daemon.fx.is_enabled = lambda fx=daemon.fx: FxThread.is_enabled(fx)
                 self.assertFalse(daemon.fx.is_enabled())
                 with self.assertRaises(UserFacingException) as e:
                     await Commands(config=config, daemon=daemon, network=mock.Mock()).convert_currency(from_ccy="EUR")
@@ -3723,7 +3838,7 @@ class TestNoLightning(argentumTestCase):
             for address in (self.ADDRESS, None):
                 link = {'lightning': 'lnxyz', **({'address': address} if address else {})}
                 with self.subTest(lightning=lightning, address=address), \
-                        mock.patch("electrum.payment_identifier.parse_bip21_URI", lambda text: link), \
+                        mock.patch("electrum.payment_identifier.parse_bip21_URI", return_value=link), \
                         mock.patch("electrum.invoices.Invoice.from_bech32") as invoice:
                     payment = PaymentIdentifier(None, "argentum:x")
                     self.assertEqual(lightning, invoice.called)
@@ -3855,7 +3970,7 @@ class TestNoLightning(argentumTestCase):
             for scheme in ("lightning", "lnurlp", "lnurlw"):
                 with self.subTest(lightning=taken, scheme=scheme):
                     app = mock.Mock(_app_started=True)
-                    QEAppController.on_new_intent(app, mock.Mock(getDataString=lambda: "x", getScheme=lambda: scheme))
+                    QEAppController.on_new_intent(app, mock.Mock(getDataString=lambda: "x", getScheme=mock.Mock(return_value=scheme)))
                     self.assertEqual(taken, app.uriReceived.emit.called)
 
 
@@ -4466,7 +4581,7 @@ class TestNames(argentumTestCase):
         self.assertNotEqual("org.electrum", domain)
         for package, want in ((f"{domain}.argentarium", {}), (f"{domain}.argtestnet.argentarium", {"argtestnet": True}),
                               ("org.electrum.testnet.electrum", {})):  # upstream's testnet app
-            with self.subTest(package=package), mock.patch.object(util, "get_android_package_name", lambda: package):
+            with self.subTest(package=package), mock.patch.object(util, "get_android_package_name", return_value=package):
                 options = {}
                 SimpleConfig.set_chain_config_opt_based_on_android_packagename(options)
                 self.assertEqual(want, options)
