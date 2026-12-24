@@ -8,6 +8,7 @@ import importlib.util
 import json
 import logging
 import filecmp
+import hashlib
 import html
 import pathlib
 import shutil
@@ -45,6 +46,7 @@ from electrum.interface import _to_basic_header, ChainResolutionMode, GracefulDi
 from electrum.network import filter_version, is_valid_host, is_valid_port, Network, pick_random_server
 from electrum.simple_config import SimpleConfig
 from electrum.synchronizer import Notifier
+from electrum.version import ELECTRUM_VERSION
 from electrum.transaction import BCDataStream, PartialTransaction, PartialTxOutput, SerializationError, Transaction, TxInput, TxOutpoint, TxOutput, parse_output, script_GetOp
 from electrum.address_synchronizer import AddressSynchronizer, TX_HEIGHT_UNCONFIRMED
 from electrum.contacts import Contacts
@@ -4652,6 +4654,98 @@ class TestNames(argentumTestCase):
         nsi = self.read("contrib", "build-wine", "electrum.nsi")
         self.assertIn('!define PRODUCT_NAME "argentarium"', nsi)
         self.assertNotIn("Electrum Technologies GmbH", nsi)
+
+    @unittest.skipIf(sys.platform == "win32", "a bash script")
+    def test_release_script(self):
+        # Real: release.sh and git, in a small repository. Stand-ins: the four builds, which leave a file of the right name, keytool and gpg
+        source = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        root, home, tools = (os.path.join(self.electrum_path, name) for name in ("repo", "home", "tools"))
+        for name in ("contrib/release.sh", "contrib/build_tools_util.sh", "contrib/print_electrum_version.py", "contrib/sign_packages",
+                     "electrum/version.py"):
+            os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
+            shutil.copy(os.path.join(source, name), os.path.join(root, name))
+        version = ELECTRUM_VERSION
+
+        def script(path, text):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("#!/bin/bash\n" + text + "\n")
+            os.chmod(path, 0o755)
+
+        def build(folder, text):
+            script(os.path.join(root, "contrib", folder, "build.sh"), text)
+
+        build("build-linux/sdist", f'echo x > "dist/argentarium-${{OMIT_UNCLEAN_FILES:+sourceonly-}}{version}.tar.gz"')
+        build("build-linux/appimage", "echo x > dist/argentarium-$(git describe --tags --abbrev=10)-x86_64.AppImage")
+        build("build-wine", "mkdir -p contrib/build-wine/dist; touch contrib/build-wine/dist/argentarium-$(git describe --tags --abbrev=10){,-portable,-setup}.exe")
+        build("android", f'echo "$# arguments: $@" > "$ARGUMENTS"; echo x > dist/argentarium-{version}-arm64-v8a-release.apk')
+        script(os.path.join(tools, "keytool"), """[ -f "$3" ] || { echo "keytool: no such file"; exit 1; }
+            [ "$4 $5" = "-storepass right words" ] || { echo "keytool: wrong password"; exit 1; }""")
+        # the fingerprint of the public key in the repository (RFC 4880, 12.2) is the one in the script
+        armor = self.read("pubkeys", "Plutus47.asc").split("\n\n", 1)[1].split("\n=")[0]
+        packet = base64.b64decode(armor)
+        self.assertEqual(0x99, packet[0])  # a public key with two bytes of length
+        fingerprint = hashlib.sha1(packet[:3 + int.from_bytes(packet[1:3], "big")]).hexdigest().upper()
+        self.assertIn(f'PUBKEY="--local-user {fingerprint}"', self.read("contrib", "release.sh"))
+        script(os.path.join(tools, "gpg"), """while [ $# -gt 1 ]; do [ "$1" = --output ] && out="$2"; shift; done
+            echo "signature of $1" > "$out\"""")
+        for folder in (home, os.path.join(root, "dist")):
+            os.mkdir(folder)
+        with open(os.path.join(root, ".gitignore"), "w", encoding="utf-8") as f:
+            f.write("dist/\n__pycache__/\n")
+        env = dict(os.environ, HOME=home, PATH=tools + os.pathsep + os.environ["PATH"], GIT_CONFIG_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1",
+                   ARGUMENTS=os.path.join(home, "arguments"))
+
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=", *args], cwd=root, env=env, check=True, capture_output=True)
+
+        def release(password="right words"):
+            r = subprocess.run([os.path.join(root, "contrib", "release.sh"), "Plutus47"], cwd=root, env=env, input=password + "\ny\n",
+                               capture_output=True, text=True, timeout=60)
+            return r.returncode, r.stdout + r.stderr
+
+        def refused(reason, **kwargs):
+            code, output = release(**kwargs)
+            self.assertNotEqual(0, code)
+            self.assertIn(reason, output)
+
+        git("init", "-q")
+        git("add", ".")
+        git("commit", "-q", "-m", "test")
+        refused("keytool: no such file")
+        open(os.path.join(home, "argentarium-android.keystore"), "w").close()
+        refused("keytool: wrong password", password="wrong")
+        refused("No names found")  # no tag
+        git("tag", "-a", version, "-m", version)
+        open(os.path.join(root, "new"), "w").close()
+        refused("not clean")
+        os.remove(os.path.join(root, "new"))
+        dist = os.path.join(root, "dist")
+        self.assertEqual([], os.listdir(dist))  # nothing was built so far
+        code, output = release()
+        self.assertEqual(0, code, output)
+        self.assertNotIn("right words", output)
+        with open(env["ARGUMENTS"], encoding="utf-8") as f:
+            self.assertEqual("4 arguments: qml arm64-v8a release right words\n", f.read())
+        ends = (".tar.gz", "-x86_64.AppImage", ".exe", "-portable.exe", "-setup.exe", "-arm64-v8a-release.apk")
+        names = {f"argentarium-sourceonly-{version}.tar.gz", *(f"argentarium-{version}{end}" for end in ends)}
+        self.assertEqual(names | {name + ".Plutus47.asc" for name in names}, set(os.listdir(dist)))
+        for name in names:
+            with open(os.path.join(dist, name + ".Plutus47.asc"), encoding="utf-8") as f:
+                self.assertEqual(f"signature of {name}\n", f.read())
+        # what is there is not built again
+        os.remove(env["ARGUMENTS"])
+        self.assertEqual(0, release()[0])
+        self.assertFalse(os.path.exists(env["ARGUMENTS"]))
+        # an old tag, or a build that leaves no file, stops it
+        git("commit", "-q", "--allow-empty", "-m", "test")
+        refused("versions differ")
+        shutil.rmtree(dist)
+        os.mkdir(dist)
+        build("build-linux/appimage", "true")
+        git("commit", "-q", "-a", "-m", "test")
+        git("tag", "-f", "-a", version, "-m", version)
+        refused("sha256sum: 'dist/*.AppImage'")
 
     def test_names_of_the_files_to_download(self):
         # the build scripts and the scripts that publish a release must agree on them (macOS is not changed yet)

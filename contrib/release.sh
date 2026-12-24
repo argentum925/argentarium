@@ -1,5 +1,8 @@
 #!/bin/bash
 #
+# argentum: for a release of argentarium run "./contrib/release.sh Plutus47". It builds and signs all files in dist/ and
+#           uploads nothing. The rest of this text is upstream's: its server and its other builders are not used here.
+#
 # This script is used for stage 1 of the release process. It operates exclusively on the airlock.
 # This script, for the RELEASEMANAGER (RM):
 # - builds and uploads all binaries to airlock,
@@ -60,13 +63,10 @@ if [ -z "$GPGUSER" ]; then
 fi
 
 RELEASEMANAGER=""
-if [ "$GPGUSER" == "ThomasV" ]; then
-    PUBKEY="--local-user 6694D8DE7BE8EE5631BED9502BD5824B7F9470E6"
-    export SSHUSER=thomasv
+if [ "$GPGUSER" == "Plutus47" ]; then
+    PUBKEY="--local-user 27A6B7BCAC50ADD629166B5558AFC60DDB648341"  # pubkeys/Plutus47.asc
+    # export SSHUSER=
     RELEASEMANAGER=1
-elif [ "$GPGUSER" == "sombernight_releasekey" ]; then
-    PUBKEY="--local-user 0EEDCFD5CAFB459067349B23CA9EEEC43DF911DC"
-    export SSHUSER=sombernight
 else
     warn "unexpected GPGUSER=$GPGUSER"
     PUBKEY=""
@@ -78,7 +78,7 @@ if [ ! -z "$RELEASEMANAGER" ] ; then
     echo -n "Code signing passphrase:"
     read -s password
     # tests password against keystore
-    keytool -list -keystore "$HOME/argentarium-android.keystore" -storepass $password
+    keytool -list -keystore "$HOME/argentarium-android.keystore" -storepass "$password"
     # the same password is used for windows signing
     export WIN_SIGNING_PASSWORD=$password
 fi
@@ -99,7 +99,8 @@ if [ ! -z "$git_status" ]; then
     fail "git repo not clean, aborting"
 fi
 
-set -x
+# argentum: it would show the password
+# set -x
 
 # create tarball
 tarball="argentarium-$VERSION.tar.gz"
@@ -140,12 +141,13 @@ else
         ./contrib/build-wine/build.sh
     fi
     cd contrib/build-wine/
-    if [ ! -z "$RELEASEMANAGER" ] ; then
-        ./sign.sh
-        cp ./signed/*.exe "$PROJECT_ROOT/dist/"
-    else
+    # argentum: no certificate for Windows for now
+    # if [ ! -z "$RELEASEMANAGER" ] ; then
+    #     ./sign.sh
+    #     cp ./signed/*.exe "$PROJECT_ROOT/dist/"
+    # else
         cp ./dist/*.exe "$PROJECT_ROOT/dist/"
-    fi
+    # fi
     popd
 fi
 
@@ -153,7 +155,7 @@ fi
 apk1="argentarium-$VERSION-armeabi-v7a-release.apk"
 apk2="argentarium-$VERSION-arm64-v8a-release.apk"
 apk3="argentarium-$VERSION-x86_64-release.apk"
-for arch in armeabi-v7a arm64-v8a x86_64
+for arch in arm64-v8a  # argentum: not built for now: armeabi-v7a x86_64
 do
     apk="argentarium-$VERSION-$arch-release.apk"
     apk_unsigned="argentarium-$VERSION-$arch-release-unsigned.apk"
@@ -162,7 +164,7 @@ do
     else
         info "file does not exists: $apk"
         if [ ! -z "$RELEASEMANAGER" ] ; then
-            ./contrib/android/build.sh qml $arch release $password
+            ./contrib/android/build.sh qml $arch release "$password"
         else
             if test -f "dist/$apk_unsigned"; then
                 # has already been built separately before
@@ -177,17 +179,18 @@ done
 
 # the macos binaries are built on a separate machine.
 # the files that need to be copied over are the codesigned release binaries (regardless of builder role)
-dmg1="electrum-$VERSION-x86_64.dmg"
-dmg2="electrum-$VERSION-arm64.dmg"
-for dmg in "$dmg1" "$dmg2"; do
-    if ! test -f "dist/$dmg"; then
-        if [ ! -z "$RELEASEMANAGER" ] ; then  # RM
-            fail "$dmg is missing, aborting. Please build and codesign the dmgs on a mac and copy them over."
-        else  # other builders
-            fail "$dmg is missing, aborting. Please build the unsigned dmgs on a mac, compare them with the files built by RM, and if they match, copy RM's dmgs."
-        fi
-    fi
-done
+dmg1="argentarium-$VERSION-x86_64.dmg"
+dmg2="argentarium-$VERSION-arm64.dmg"
+# argentum: no macOS app for now
+# for dmg in "$dmg1" "$dmg2"; do
+#     if ! test -f "dist/$dmg"; then
+#         if [ ! -z "$RELEASEMANAGER" ] ; then  # RM
+#             fail "$dmg is missing, aborting. Please build and codesign the dmgs on a mac and copy them over."
+#         else  # other builders
+#             fail "$dmg is missing, aborting. Please build the unsigned dmgs on a mac, compare them with the files built by RM, and if they match, copy RM's dmgs."
+#         fi
+#     fi
+# done
 
 # now that we have all binaries, if we are the RM, sign them.
 if [ ! -z "$RELEASEMANAGER" ] ; then
@@ -326,24 +329,25 @@ else
     test -f "$PROJECT_ROOT/dist/$win1"       || fail "win1 not found among built files"
     test -f "$PROJECT_ROOT/dist/$win2"       || fail "win2 not found among built files"
     test -f "$PROJECT_ROOT/dist/$win3"       || fail "win3 not found among built files"
-    test -f "$PROJECT_ROOT/dist/$apk1"       || fail "apk1 not found among built files"
+    # test -f "$PROJECT_ROOT/dist/$apk1"       || fail "apk1 not found among built files"
     test -f "$PROJECT_ROOT/dist/$apk2"       || fail "apk2 not found among built files"
-    test -f "$PROJECT_ROOT/dist/$apk3"       || fail "apk3 not found among built files"
-    test -f "$PROJECT_ROOT/dist/$dmg1"       || fail "dmg1 not found among built files"
-    test -f "$PROJECT_ROOT/dist/$dmg2"       || fail "dmg2 not found among built files"
+    # test -f "$PROJECT_ROOT/dist/$apk3"       || fail "apk3 not found among built files"
+    # test -f "$PROJECT_ROOT/dist/$dmg1"       || fail "dmg1 not found among built files"
+    # test -f "$PROJECT_ROOT/dist/$dmg2"       || fail "dmg2 not found among built files"
 
     if [ "$REV" != "$VERSION" ]; then
         fail "versions differ, not uploading"
     fi
 
     # upload the files
-    ./contrib/upload.sh
+    # argentum: there is no server, the files go on GitHub
+    # ./contrib/upload.sh
 
 fi
 
 set +x
 
 info "release.sh finished successfully."
-info "After two people ran release.sh, the binaries will be publicly available on uploadserver."
-info "Then, we wait for additional signers, and run add_cosigner for them."
-info "Finally, release_www.sh needs to be run, for the website to be updated."
+# info "After two people ran release.sh, the binaries will be publicly available on uploadserver."
+# info "Then, we wait for additional signers, and run add_cosigner for them."
+# info "Finally, release_www.sh needs to be run, for the website to be updated."
