@@ -4056,6 +4056,7 @@ class TestPhonePages(argentumTestCase):
             from PyQt6.QtCore import QTimer
             from PyQt6.QtQml import QQmlExpression, qmlContext
             from electrum.gui.qml import ElectrumGui
+            from electrum.gui.qml.qetxfinalizer import QETxFinalizer
         except ImportError as e:
             sys.exit(f"no phone gui: {e!r}")
         from electrum import argpow, bitcoin, constants, mnemonic, util
@@ -4063,7 +4064,7 @@ class TestPhonePages(argentumTestCase):
         from electrum.daemon import Daemon
         from electrum.plugin import Plugins
         from electrum.simple_config import SimpleConfig
-        from electrum.transaction import Transaction
+        from electrum.transaction import PartialTxOutput, Transaction
         from electrum.wallet import restore_wallet_from_text
         folder, setting, changes = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
         sys.excepthook = lambda *args: (sys.__excepthook__(*args), sys.stderr.flush(), os._exit(1))
@@ -4151,6 +4152,32 @@ class TestPhonePages(argentumTestCase):
                 seen["fee warning " + text] = finalizer.warning
                 seen["can pay " + text] = finalizer.valid  # the "Pay..." button in ConfirmTxDialog.qml
             js("close()", dialog)
+            if setting == "argentum":
+                first, second = [bitcoin.hash160_to_p2pkh(bytes([n]) * 20) for n in (1, 2)]
+                for name, recipients, typed in (
+                        ("one", [(first, 1_000_000)], None),
+                        ("one, max", [(first, "!")], None),
+                        ("one, amount typed", [(first, 0)], "0.03"),
+                        ("two", [(first, 1_000_000), (second, 2_000_000)], None),
+                        ("two, max", [(first, 1_000_000), (second, "!")], None),
+                        ("two, amount typed", [(first, 0), (second, 0)], "0.03"),
+                        ("three", [(first, 1_000_000), (second, 2_000_000), (first, 3_000_000)], None)):
+                    invoice = wallet.create_invoice(outputs=[PartialTxOutput.from_address_and_value(*r) for r in recipients], message=name, URI=None)
+                    wallet.save_invoice(invoice)
+                    dialog = js(f"openInvoice('{invoice.get_id()}')", main)  # as the list of saved payments does
+                    pay = next(i for i in every(js("contentItem", dialog)) if i.property("text") == "Pay...")
+                    if typed:
+                        js(f"amountBtc.forceActiveFocus(); amountBtc.text = '{typed}'", pay)
+                    look("saved payment, " + name, js("contentItem.parent", dialog))
+                    before = main.findChildren(QETxFinalizer)
+                    if pay.property("enabled"):
+                        js("clicked()", pay)
+                        wait()
+                    paid = [f._tx for f in main.findChildren(QETxFinalizer) if f not in before]
+                    seen["paid, " + name] = [[[o.address, o.value] for o in tx.outputs() if not wallet.is_mine(o.address)] for tx in paid]
+                    js("close()", dialog)
+                    wait()  # until it is gone: it shares its data with the next one
+                seen["recipients"] = [first, second]
             sweep = js("Qt.createComponent('SweepDialog.qml').createObject(app)", main)
             js("open()", sweep)
             wait()
@@ -4230,6 +4257,21 @@ class TestPhonePages(argentumTestCase):
         self.assertEqual("ETA,Mempool,Feerate,Manual", free["fee methods"])
         self.assertIn("requires a higher fee", free["fee warning 10000"])
         self.assertTrue(free["can pay 10000"])  # Electrum only warns
+
+    def test_saved_payment_pays_its_recipients_or_nothing(self):
+        seen = self.seen["argentum"]
+        first, second = seen["recipients"]
+        # one payment with exactly the recipient and the amount. Max: the 2 coins of the wallet without the fee of 192 bytes
+        self.assertEqual([[[first, 1_000_000]]], seen["paid, one"])
+        self.assertEqual([[[first, 200_000_000 - 38_400]]], seen["paid, one, max"])
+        self.assertEqual([[[first, 3_000_000]]], seen["paid, one, amount typed"])
+        refusal = "This payment has several recipients. You can only pay it with the desktop wallet."
+        for name in ("one", "one, max", "one, amount typed"):
+            self.assertNotIn(refusal, seen["saved payment, " + name])
+        for name in ("two", "two, max", "two, amount typed", "three"):
+            with self.subTest(name):
+                self.assertEqual([], seen["paid, " + name])
+                self.assertIn(refusal, seen["saved payment, " + name])
 
     def test_wizard_offers_no_segwit(self):
         legacy, segwit = (self.seen[setting] for setting in ("argentum", "segwit"))

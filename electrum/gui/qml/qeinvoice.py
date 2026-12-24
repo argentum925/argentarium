@@ -390,6 +390,10 @@ class QEInvoice(QObject, QtEventListener):
             elif self.address and self.get_max_spendable_onchain() > amount.satsInt:
                 return True, None
         elif self.invoiceType == QEInvoice.Type.OnchainInvoice:
+            # argentum: this GUI would pay everything to the first recipient. Remove this when upstream has fixed it:
+            # https://github.com/spesmilo/electrum/pull/10875
+            if len(self._effectiveInvoice.get_outputs()) > 1:
+                return False, _('This payment has several recipients. You can only pay it with the desktop wallet.')
             if (amount.isMax and self.get_max_spendable_onchain() > 0) or (self.get_max_spendable_onchain() >= amount.satsInt):
                 return True, None
 
