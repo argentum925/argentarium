@@ -5004,6 +5004,33 @@ class TestNames(argentumTestCase):
         self.assertLess(linux.index("rm -rf \"$APPDIR\"/usr/{share,include}"), block)
         self.assertLess(block, linux.index('rm -rf "$PYDIR"/site-packages/*.dist-info/'))  # after that they are gone
 
+    def test_sources_of_gpl_software_in_the_apps(self):
+        # the versions in the addresses are the ones that we build with. Derived from no build file: FFmpeg 7.1.1, which is inside PyQt6-Qt6
+        head = self.read("electrum", "third-party-licences.txt").partition("-" * 75)[0]
+        listed = re.findall(r"(?m)^ \* (.+?): (https://\S+)$", head)
+        find = lambda pattern, *file: re.search(pattern, self.read("contrib", *file))[1]
+        pip = lambda name, file: find(rf"(?m)^{name}==(\S+)", "deterministic-build", file)
+        recipe = lambda name: find(r'_version == "(.+)"', "android", "p4a_recipes", name, "__init__.py")
+        pypi = "https://pypi.org/project/{}/{}/#files".format
+        qt = lambda version: f"https://download.qt.io/archive/qt/{version.rpartition('.')[0]}/{version}/single/"
+        pyqt, pyqt_android = pip("PyQt6", "requirements-binaries.txt"), recipe("pyqt6")
+        qt6, qt6_android, ffmpeg = pip("PyQt6-Qt6", "requirements-binaries.txt"), recipe("qt6"), recipe("ffmpeg_qt")
+        trezor, libusb1 = pip("trezor", "requirements-hw.txt"), pip("libusb1", "requirements-hw.txt")
+        libfuse = re.search(r"(?m)^\d+\. libfuse in the AppImage runtime, (.+)$", self.read("electrum", "third-party-licences.txt"))[1]
+        self.assertEqual([
+            (f"PyQt6 {pyqt} (Linux, Windows)", pypi("PyQt6", pyqt)),
+            (f"PyQt6 {pyqt_android} (Android)", pypi("PyQt6", pyqt_android)),
+            (f"Qt {qt6} (Linux, Windows)", qt(qt6)),
+            (f"Qt {qt6_android} (Android)", qt(qt6_android)),
+            ("FFmpeg 7.1.1 (Linux, Windows)", "https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz"),
+            (f"FFmpeg {ffmpeg} (Android)", f"https://ffmpeg.org/releases/ffmpeg-{ffmpeg}.tar.xz"),
+            (f"libfuse {libfuse} (Linux)", f"https://github.com/libfuse/libfuse/tree/fuse-{libfuse}"),
+            (f"trezor {trezor} (Linux, Windows)", pypi("trezor", trezor)),
+            (f"libusb1 {libusb1} (Linux, Windows)", pypi("libusb1", libusb1)),
+            ("libusb (Windows)", "https://github.com/libusb/libusb/tree/" + find(r'LIBUSB_VERSION="(.+)"', "make_libusb.sh")),
+            ("packages of Debian 12 (Linux)", find(r"(?m)^deb-src (\S+) bookworm main$", "build-linux", "appimage", "apt.sources.list")),
+        ], listed)
+
     def test_licences_of_python_packages_for_windows(self):
         # the real lines of the spec, with two packages made here
         spec = self.read("contrib", "build-wine", "pyinstaller.spec")

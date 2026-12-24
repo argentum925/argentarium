@@ -6,6 +6,20 @@ The texts are copied word for word; some come from the head of a source file, wi
 Long texts that several parts need are there once: numbers 110 to 118.
 The licences of libargpow are in the file libargpow-licences.txt.
 
+The apps contain software under the GPL and the LGPL. The source code of these parts is here:
+
+ * PyQt6 6.9.1 (Linux, Windows): https://pypi.org/project/PyQt6/6.9.1/#files
+ * PyQt6 6.10.2 (Android): https://pypi.org/project/PyQt6/6.10.2/#files
+ * Qt 6.9.2 (Linux, Windows): https://download.qt.io/archive/qt/6.9/6.9.2/single/
+ * Qt 6.10.2 (Android): https://download.qt.io/archive/qt/6.10/6.10.2/single/
+ * FFmpeg 7.1.1 (Linux, Windows): https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz
+ * FFmpeg 7.1.5 (Android): https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz
+ * libfuse 3.15.0 (Linux): https://github.com/libfuse/libfuse/tree/fuse-3.15.0
+ * trezor 0.20.1 (Linux, Windows): https://pypi.org/project/trezor/0.20.1/#files
+ * libusb1 3.4.0 (Linux, Windows): https://pypi.org/project/libusb1/3.4.0/#files
+ * libusb (Windows): https://github.com/libusb/libusb/tree/87a55632db62c9bdc58cd31d3ccfa673f1bb017f
+ * packages of Debian 12 (Linux): https://snapshot.debian.org/archive/debian/20261106T143859Z/
+
 
 ---------------------------------------------------------------------------
 1. Qt, 6.10.2
