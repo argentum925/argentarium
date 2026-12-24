@@ -19,6 +19,7 @@ project_root = os.path.abspath(os.path.dirname(os.path.dirname(os.path.dirname(_
 os.chdir(project_root)
 
 EXCLUDE_PATH_PREFIX = {
+    "electrum/third-party-licences.txt",  # argentum: texts of other authors, word for word
     "electrum/wordlist/",
     "fastlane/",
     "tests/",

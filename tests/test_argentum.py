@@ -4,6 +4,7 @@ import asyncio
 import base64
 import collections
 import dataclasses
+import importlib.metadata
 import importlib.util
 import json
 import logging
@@ -4965,6 +4966,67 @@ class TestNames(argentumTestCase):
         self.assertEqual([], sorted(holder for holder in holders if holder not in words(text)))
         with open(os.path.join(source, "COPYING"), encoding="utf-8") as f:
             self.assertIn(words(f.read()).strip(), words(text))
+
+    def test_licences_of_software_by_others(self):
+        path = "electrum/third-party-licences.txt"
+        text = self.read(*path.split("/"))
+        parts = re.findall(r"(?m)^-{75}\n(\d+)\. (.+)$", text)
+        self.assertEqual([str(n + 1) for n in range(len(parts))], [n for n, _ in parts])
+        for named in set(re.findall(r'"(\d+)\. ([^"\n]+)"', text)):  # a part that points to the text of another one
+            self.assertIn(named, parts)
+        # the versions that we build with: a new one means reading its licence again
+        names = [name for _, name in parts]
+        build = {name: self.read("contrib", *file) for name, file in {
+            "appimage": ("build-linux", "appimage", "make_appimage.sh"), "wine": ("build-wine", "prepare-wine.sh"),
+            "pip": ("deterministic-build", "requirements-binaries.txt"), "zxing": ("make_zxing.sh",), "libusb": ("make_libusb.sh",),
+            "libsecp256k1": ("make_libsecp256k1.sh",)}.items()}
+        recipe = {name: self.read("contrib", "android", "p4a_recipes", name, "__init__.py") for name in ("python3", "openssl", "sqlite3", "libffi")}
+        for name, source, pattern in (
+                ("Python, {}", build["appimage"], r"(?m)^PYTHON_VERSION=(.+)$"), ("Python, {}", build["wine"], r"(?m)^PYTHON_VERSION=(.+)$"),
+                ("Python, {}", recipe["python3"], r'version = "(.+)"'), ("OpenSSL, {}", recipe["openssl"], r'version = "(.+)"'),
+                ("SQLite, {}", recipe["sqlite3"], r'version = "(.+)"'), ("libffi, {}", recipe["libffi"], r'version = "v(.+)"'),
+                ("ICU, 73, beside Qt {}", build["pip"], r"(?m)^PyQt6-Qt6==(\S+)"),
+                ("ZXing (zxing-cpp), 3.1.1 (commit {:.8})", build["zxing"], r'ZXING_VERSION="(.+)"'),
+                ("libusb, 1.0.30 (commit {:.8})", build["libusb"], r'LIBUSB_VERSION="(.+)"'),
+                ("libsecp256k1, 0.8.0 (commit {:.8})", build["libsecp256k1"], r'LIBSECP_VERSION="(.+)"')):
+            with self.subTest(name=name):
+                self.assertIn(name.format(re.search(pattern, source)[1]), names)
+        # the file gets into every app. Linux and the source package take the folder electrum/ whole
+        self.assertRegex(self.read("MANIFEST.in"), r"(?m)^graft electrum$")
+        windows = self.read("contrib", "build-wine", "pyinstaller.spec")
+        self.assertIn('    (f"{PROJECT_ROOT}/{PYPKG}/third-party-licences.txt", PYPKG),\n', re.search(r"(?ms)^datas = \[\n(.*?)^\]", windows)[1])
+        android = self.read("contrib", "android", "buildozer_qml.spec")
+        self.assertLessEqual({"txt", "md", "bsd", "apache", "license"}, set(re.search(r"(?m)^source\.include_exts = (.*)$", android)[1].split(",")))
+        kept = re.search(r"(?m)^source\.include_patterns = (.*)$", android)[1].split(",")
+        self.assertEqual({"packages/aiohttp-*.dist-info/licenses/*", "packages/frozenlist-*.dist-info/licenses/*"}, set(kept))
+        linux = build["appimage"]
+        block = linux.index('LICENCES="$APPDIR/licences"')
+        self.assertLess(linux.index("rm -rf \"$APPDIR\"/usr/{share,include}"), block)
+        self.assertLess(block, linux.index('rm -rf "$PYDIR"/site-packages/*.dist-info/'))  # after that they are gone
+
+    def test_licences_of_python_packages_for_windows(self):
+        # the real lines of the spec, with two packages made here
+        spec = self.read("contrib", "build-wine", "pyinstaller.spec")
+        lines = re.search(r"(?ms)^for package in importlib\.metadata\.distributions\(\):\n(?:    .*?\n)+", spec)[0]
+        files = {"one-1.0.dist-info/licenses/sub/AUTHORS": 1, "one-1.0.dist-info/METADATA": 0, "one-1.0.dist-info/RECORD": 0, "one/LICENSE.py": 0,
+                 "two-2.0.dist-info/LICENCE.txt": 1, "two-2.0.dist-info/COPYING": 1, "two-2.0.dist-info/METADATA": 0, "two-2.0.dist-info/RECORD": 0,
+                 "two/_vendor/three-3.0.dist-info/NOTICE": 1}
+        with tempfile.TemporaryDirectory() as site:
+            for file in files:
+                os.makedirs(os.path.dirname(os.path.join(site, file)), exist_ok=True)
+                package = file.partition("/")[0].partition("-")[0]
+                with open(os.path.join(site, file), "w") as f:
+                    if file.endswith("RECORD"):
+                        f.write("".join(f"{name},,\n" for name in files if name.startswith(package)))
+                    elif file.endswith("METADATA"):
+                        f.write(f"Metadata-Version: 2.1\nName: {package}\nVersion: 1\n")
+            packages = list(importlib.metadata.distributions(path=[site]))
+            self.assertEqual(2, len(packages))
+            scope = {"re": re, "datas": [], "importlib": importlib}
+            with mock.patch("importlib.metadata.distributions", lambda: packages):
+                exec(lines, scope)
+            self.assertEqual({(os.path.join(site, file), "licences/" + os.path.dirname(file)) for file, wanted in files.items() if wanted}, set(scope["datas"]))
+            self.assertTrue(all(os.path.isfile(file) for file, _ in scope["datas"]))
 
     def test_nothing_a_user_meets_names_electrum(self):
         from electrum import commands

@@ -264,6 +264,23 @@ for lib in "$PYDIR"/site-packages/PyQt6/Qt6/lib/libQt6*{Qml,Quick}* ; do
 done
 rm -rf "$PYDIR"/site-packages/PyQt6/Qt.so
 
+# argentum: keep the licences of the Python and Debian packages. electrum/third-party-licences.txt has the others.
+info "adding licences."
+(
+    LICENCES="$APPDIR/licences"
+    mkdir "$LICENCES"
+    cd "$PYDIR/site-packages"
+    find ./*.dist-info -type f \( -path '*/licenses/*' -o -iname 'LICEN[CS]E*' -o -iname 'COPYING*' -o -iname 'NOTICE*' \) -exec cp --parents -t "$LICENCES" {} +
+    for lib in "$APPDIR"/usr/lib/x86_64-linux-gnu/* libusb-1.0.so.0; do
+        packages="$(dpkg -S "*/$(basename "$lib")")" || fail "No package has $lib"
+        for package in $(echo "$packages" | cut -d: -f1 | sort -u); do
+            cp "/usr/share/doc/$package/copyright" "$LICENCES/debian-$package"
+        done
+    done
+    cp -r /usr/share/common-licenses "$LICENCES/"
+    cp "$TYPE2_RUNTIME_REPO_DIR/LICENSE" "$LICENCES/type2-runtime"
+)
+
 # these are deleted as they were not deterministic; and are not needed anyway
 find "$APPDIR" -path '*/__pycache__*' -delete
 # although note that *.dist-info might be needed by certain packages...

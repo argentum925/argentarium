@@ -1,4 +1,6 @@
 # -*- mode: python -*-
+import importlib.metadata
+import re
 import sys
 import os
 from typing import TYPE_CHECKING
@@ -35,6 +37,7 @@ binaries += [(f"{PROJECT_ROOT}/{PYPKG}/*.dll", '.')]
 datas = [
     (f"{PROJECT_ROOT}/{PYPKG}/*.json", PYPKG),
     (f"{PROJECT_ROOT}/{PYPKG}/libargpow-licences.txt", PYPKG),
+    (f"{PROJECT_ROOT}/{PYPKG}/third-party-licences.txt", PYPKG),
     (f"{PROJECT_ROOT}/{PYPKG}/lnwire/*.csv", f"{PYPKG}/lnwire"),
     (f"{PROJECT_ROOT}/{PYPKG}/wordlist/english.txt", f"{PYPKG}/wordlist"),
     (f"{PROJECT_ROOT}/{PYPKG}/wordlist/slip39.txt", f"{PYPKG}/wordlist"),
@@ -53,6 +56,13 @@ datas += collect_data_files('bitbox02')
 # some deps rely on importlib metadata
 datas += copy_metadata('slip10')  # from trezor->slip10
 datas += copy_metadata('trezor')
+
+# argentum: the licences of Python and its packages. third-party-licences.txt has the others.
+datas += [(f"{sys.base_prefix}/LICENSE.txt", "licences/python")]
+for package in importlib.metadata.distributions():
+    for file in package.files:
+        if re.search(r"\.dist-info/(.*/)?(licenses/|LICEN[CS]E|COPYING|NOTICE)", str(file), re.IGNORECASE):
+            datas += [(str(package.locate_file(file)), f"licences/{file.parent}")]
 
 # Exclude parts of Qt that we never use. Reduces binary size by tens of MBs. see #4815
 excludes = [

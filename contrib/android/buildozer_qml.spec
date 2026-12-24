@@ -13,7 +13,7 @@ package.domain = io.github.argentum925
 source.dir = .
 
 # (list) Source files to include (let empty to include all the files)
-source.include_exts = py,png,jpg,qml,qmltypes,ttf,txt,gif,pem,mo,json,csv,so,svg
+source.include_exts = py,png,jpg,qml,qmltypes,ttf,txt,gif,pem,mo,json,csv,so,svg,md,bsd,apache,license
 
 # (list) Source files to exclude (let empty to not exclude anything)
 source.exclude_exts = spec
@@ -57,6 +57,9 @@ source.exclude_patterns = Makefile,setup*,
     # not reproducible:
     packages/aiohttp-*.dist-info/*,
     packages/frozenlist-*.dist-info/*
+
+# argentum: but keep their licences
+source.include_patterns = packages/aiohttp-*.dist-info/licenses/*,packages/frozenlist-*.dist-info/licenses/*
 
 # (str) Application versioning (method 1)
 version.regex = ELECTRUM_VERSION = '(.*)'
