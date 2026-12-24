@@ -2,6 +2,8 @@ name: locale
 
 on:
   # argentum: not automatic, it uploads texts to upstream's translation page
+  # push:
+  #   branches: [master]
   workflow_dispatch:
 
 permissions:

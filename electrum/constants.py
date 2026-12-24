@@ -103,7 +103,7 @@ class AbstractNet:
     BIP21_URI_SCHEME: str = "bitcoin"
     OPENALIAS_PREFIX: str = "btc"
     MESSAGE_PREFIX: bytes = b"Bitcoin Signed Message:\n"
-    UPDATE_CHECK_URL: Optional[str] = "https://electrum.org/version"
+    UPDATE_CHECK_URL: str = "https://electrum.org/version"
 
     # Fee rates in sat/kvB. They must fit the relay rules of the network's nodes.
     FEERATE_DEFAULT_RELAY: int = 1000  # conservative "min relay fee"
@@ -310,8 +310,7 @@ class argentumMainnet(AbstractNet):
 
     argentum is multi-algo (SHA256d, Scrypt, Lyra2REv2, Groestl, Argon2d, Yescrypt) with
     Namecoin-style merged mining. The block hash is always SHA256d of the 80-byte header,
-    but difficulty is per algorithm, so headers are checked for linkage and against
-    KNOWN_BLOCK_HASHES only, not for proof of work.
+    but difficulty is per algorithm (DIFFICULTY_RULE).
     SegWit is not active yet. Until it is, anyone can spend the coins of a SegWit address,
     so none may be created or paid to. Lightning is switched off for good, also with SegWit.
     """

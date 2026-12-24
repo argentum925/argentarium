@@ -203,7 +203,12 @@ class PluginsDialog(WindowModalDialog, MessageBoxMixin):
         add_button = QPushButton(_('Add'))
         add_button.setMinimumWidth(40)  # looks better on windows, no difference on linux
         add_button.clicked.connect(self.add_plugin_dialog)
+        # argentum: no website for plugins yet. Its address would be PLUGINS_URL (needs webopen from .util too)
+        # website_button = QPushButton(read_QIcon('globe.png'), _('Help'))
+        # website_button.setToolTip(_('Visit plugins website'))
+        # website_button.clicked.connect(lambda: webopen(PLUGINS_URL))
         hbox = QHBoxLayout()
+        # hbox.addWidget(website_button)
         hbox.addStretch(1)
         hbox.addWidget(add_button)
         hbox.addWidget(CloseButton(self))

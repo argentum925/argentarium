@@ -2,6 +2,8 @@ name: check-submodules
 
 on:
   # argentum: not automatic, it checks how old upstream's translations are
+  # push:
+  #   tags: ['*']
   workflow_dispatch:
 
 permissions:

@@ -300,14 +300,14 @@ class ElectrumWindow(QMainWindow, MessageBoxMixin, Logger, QtEventListener):
         self.contacts.fetch_openalias(self.config)
 
         # If the option hasn't been set yet
-        if constants.net.UPDATE_CHECK_URL and not config.cv.AUTOMATIC_CENTRALIZED_UPDATE_CHECKS.is_set():
+        if not config.cv.AUTOMATIC_CENTRALIZED_UPDATE_CHECKS.is_set():
             choice = self.question(title="argentarium - " + _("Enable update check"),
                                    msg=_("For security reasons we advise that you always use the latest version of argentarium.") + " " +
                                        _("Would you like to be notified when there is a newer version of argentarium available?"))
             config.AUTOMATIC_CENTRALIZED_UPDATE_CHECKS = bool(choice)
 
         self._update_check_thread = None
-        if constants.net.UPDATE_CHECK_URL and config.AUTOMATIC_CENTRALIZED_UPDATE_CHECKS:
+        if config.AUTOMATIC_CENTRALIZED_UPDATE_CHECKS:
             # The references to both the thread and the window need to be stored somewhere
             # to prevent GC from getting in our way.
             def on_version_received(v):
@@ -865,8 +865,7 @@ class ElectrumWindow(QMainWindow, MessageBoxMixin, Logger, QtEventListener):
             about_action.setMenuRole(QAction.MenuRole.AboutRole)  # make sure OS recognizes it as "About"
             self.help_menu.addAction(about_action)
         self.help_menu.addAction(_("&Changelog"), lambda: webopen(constants.RELEASE_NOTES_URL))
-        if constants.net.UPDATE_CHECK_URL:
-            self.help_menu.addAction(_("&Check for updates"), self.show_update_check)
+        self.help_menu.addAction(_("&Check for updates"), self.show_update_check)
         self.help_menu.addAction(_("&Official website"), lambda: webopen(constants.GIT_REPO_URL))
         self.help_menu.addSeparator()
         self.help_menu.addAction(_("&Documentation"), lambda: webopen(constants.GIT_REPO_URL + "#readme")).setShortcut(QKeySequence.StandardKey.HelpContents)
