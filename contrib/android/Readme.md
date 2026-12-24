@@ -116,7 +116,7 @@ Install requirements:
 python3 -m pip install ".[qml_gui]"
 ```
 
-Run electrum with the `-g` switch: `electrum -g qml`
+Run argentarium with the `-g` switch: `argentarium -g qml`
 
 Notes:
 

@@ -32,7 +32,7 @@ from aiorpcx.session import ExcessiveSessionCostError
 import dns.rrset
 import electrum_ecc as ecc
 
-from electrum import argpow, auxpow, bip21, bip32, bitcoin, blockchain, constants, fee_policy, invoices, keystore, mnemonic, segwit_addr, util, verifier, version
+from electrum import argpow, auxpow, bip21, bip32, bitcoin, blockchain, constants, fee_policy, i18n, interface, invoices, keystore, mnemonic, segwit_addr, util, verifier, version
 from electrum._vendor.distutils.version import StrictVersion
 from electrum.base_crash_reporter import BaseCrashReporter
 from electrum.bip39_recovery import account_discovery
@@ -425,6 +425,7 @@ class TestFees(argentumTestCase):
 
     def test_dust(self):
         self.assertEqual(182_000, bitcoin.dust_threshold())
+        self.assertIn(f"lower than {bitcoin.dust_threshold()} satoshis (0.00182 ARG)", interface.sanitize_tx_broadcast_response("dust"))
 
     def test_one_flat_fee_rate(self):
         for net in self.ARG_NETS:
@@ -4664,10 +4665,43 @@ class TestNames(argentumTestCase):
         for path in (("README.md",), ("setup.py",), ("contrib", "build-wine", "electrum.nsi"), ("electrum", "constants.py"),
                      ("electrum", "gui", "qml", "components", "About.qml"), ("io.github.argentum925.argentarium.metainfo.xml",),
                      ("fastlane", "metadata", "android", "en-US", "full_description.txt"), ("SECURITY.md",),
-                     ("contrib", "build-wine", "README_windows.md"), ("contrib", "osx", "README_macos.md")):
+                     ("contrib", "build-wine", "README_windows.md"), ("contrib", "osx", "README_macos.md"),
+                     ("contrib", "build-wine", "sign.sh"), ("contrib", "build-wine", "unsign.sh")):
             with self.subTest(path=path):
                 names = set(re.findall(r"(?:github|githubusercontent)\.com/argentum925/([\w-]+)", self.read(*path)))
                 self.assertEqual({"argentarium"}, names - {"argentum"})  # argentum: the node's repository
+
+    def test_scripts_for_windows_files(self):
+        for script in ("sign.sh", "unsign.sh"):
+            text = self.read("contrib", "build-wine", script)
+            self.assertNotRegex(text, r"electrum\.org|Electrum")
+        self.assertEqual(2, text.count("https://github.com/argentum925/argentarium/releases/download/$version/$f"))
+
+    def test_guides(self):
+        windows = self.read("contrib", "build-wine", "README_windows.md")
+        self.assertIn("### 3. Run argentarium:", windows)
+        self.assertIn("./contrib/argpow/build.sh", windows)
+        self.assertIn("`argentarium -g qml`", self.read("contrib", "android", "Readme.md"))
+        self.assertIn("argentarium requires Python version", self.read("setup.py"))
+
+    def test_translations_do_not_add_a_name(self):
+        def translate(msg, translation):
+            return i18n._ensure_translation_keeps_format_string_syntax_similar(lambda _msg: translation)(msg)
+        for translation in ("&\u00dcber Electrum", "Bitcoinok", "wyp\u0142acanie BTC", "\ube44\ud2b8\ucf54\uc778 \uc8fc\uc18c", "\u6bd4\u7279\u5e01"):
+            with self.subTest(translation):
+                self.assertEqual("&About", translate("&About", translation))
+        self.assertEqual("&\u00dcber", translate("&About", "&\u00dcber"))
+        self.assertEqual("beruht auf Electrum", translate("based on Electrum", "beruht auf Electrum"))
+
+    def test_example_script_uses_the_test_network(self):
+        script = self.read("electrum", "scripts", "quick_start.py")
+        options = ast.literal_eval(re.search(r"^config = SimpleConfig\((.*?)\)", script, re.M)[1])
+        config = SimpleConfig({"electrum_path": self.electrum_path, **options})
+        self.assertIs(constants.argentumTestnet, config.get_selected_chain())
+        self.assertNotRegex(script, "(?m)^[^#]*gettransaction")
+
+    def test_help_of_serialize_has_no_bitcoin_data(self):
+        self.assertNotRegex(Commands.serialize.__doc__, "p2wpkh|tb1")
 
     def test_reports_come_to_us(self):
         # upstream's pages send security reports to its own developers and turn users of other coins away

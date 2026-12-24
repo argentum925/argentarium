@@ -25,6 +25,7 @@
 import functools
 import json
 import os
+import re
 import string
 from typing import Optional
 
@@ -76,6 +77,10 @@ def _ensure_translation_keeps_format_string_syntax_similar(translator):
             _logger.warning(
                 f"rejected translation string: set of field_names mismatch. original={msg!r}. {translation=!r}",
                 only_once=True)
+            return msg
+        # argentum: the translations are Electrum's. Some name Electrum or Bitcoin (the last two: in Korean, in Chinese) where our text does not:
+        names = "electrum|bitcoin|\\bbtc|\ube44\ud2b8\ucf54\uc778|\u6bd4\u7279\u5e01"
+        if re.search(names, translation, re.IGNORECASE) and not re.search(names, msg, re.IGNORECASE):
             return msg
         # checks done.
         return translation

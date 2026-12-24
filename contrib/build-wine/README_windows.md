@@ -39,6 +39,11 @@ and build this dll:
 $ GCC_TRIPLET_HOST="x86_64-w64-mingw32" ./contrib/make_libsecp256k1.sh
 ```
 
+argentarium also needs `libargpow.dll` in the same folder. It can only be built on Linux:
+```
+$ GCC_TRIPLET_HOST="x86_64-w64-mingw32" ./contrib/argpow/build.sh
+```
+
 Alternatively, MSYS2 and MinGW-w64 can be used directly on Windows, as follows.
 
 - download and install [MSYS2](https://www.msys2.org/)
@@ -58,7 +63,7 @@ Alternatively, MSYS2 and MinGW-w64 can be used directly on Windows, as follows.
 (note: this is a bit cumbersome, see [issue #5976](https://github.com/spesmilo/electrum/issues/5976)
 for discussion)
 
-### 3. Run electrum:
+### 3. Run argentarium:
 
 ```
 > python3 ./run_argentarium

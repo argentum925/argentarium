@@ -28,8 +28,8 @@ for mine in dist/*.exe; do
     if test -f "signed/$f"; then
         echo "Found file at signed/$f"
     else
-        echo "Downloading https://download.electrum.org/$version/$f"
-        wget -q "https://download.electrum.org/$version/$f" -O "signed/$f"
+        echo "Downloading https://github.com/argentum925/argentarium/releases/download/$version/$f"
+        wget -q "https://github.com/argentum925/argentarium/releases/download/$version/$f" -O "signed/$f"
     fi
     out="signed/stripped/$f"
     # Remove PE signature from signed binary

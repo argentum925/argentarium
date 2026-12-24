@@ -15,7 +15,7 @@ from electrum.util import create_and_start_event_loop, log_exceptions
 
 loop, stopping_fut, loop_thread = create_and_start_event_loop()
 
-config = SimpleConfig({"testnet": True})  # to use ~/.electrum/testnet as datadir
+config = SimpleConfig({"argtestnet": True})  # to use ~/.argentarium/argtestnet as datadir
 config.get_selected_chain().set_as_network()
 daemon = Daemon(config, listen_jsonrpc=False)
 network = daemon.network
@@ -34,13 +34,14 @@ wallet = daemon.load_wallet(wallet_path, password=None, upgrade=True)
 command_runner = Commands(config=config, daemon=daemon, network=network)
 print("balance", network.run_from_another_thread(command_runner.getbalance(wallet=wallet)))
 print("addr",    network.run_from_another_thread(command_runner.getunusedaddress(wallet=wallet)))
-print("gettx",   network.run_from_another_thread(
-    command_runner.gettransaction("bd3a700b2822e10a034d110c11a596ee7481732533eb6aca7f9ca02911c70a4f")))
+# argentum: this needs a server for the test network, and a transaction id from it. The same below.
+# print("gettx",   network.run_from_another_thread(
+#     command_runner.gettransaction("bd3a700b2822e10a034d110c11a596ee7481732533eb6aca7f9ca02911c70a4f")))
 
 
 # but you might as well interact with the underlying methods directly
 print("balance", wallet.get_balance())
 print("addr",    wallet.get_unused_address())
-print("gettx",   network.run_from_another_thread(network.get_transaction("bd3a700b2822e10a034d110c11a596ee7481732533eb6aca7f9ca02911c70a4f")))
+# print("gettx",   network.run_from_another_thread(network.get_transaction("bd3a700b2822e10a034d110c11a596ee7481732533eb6aca7f9ca02911c70a4f")))
 
 stopping_fut.set_result(1)  # to stop event loop
