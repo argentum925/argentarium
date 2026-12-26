@@ -1,6 +1,19 @@
-# argentarium
-argentarium is a wallet for argentum, based on Electrum. No version of it has been released yet.
+# Release 4.9.0 (December 25, 2026)
+ * First release of argentarium, based on Electrum 4.9.0
+ * General:
+   - new: support for argentum, its testnet and regtest
+   - new: check the proof of work of all six algorithms and of merge mining
+   - changed: flat fee of 200 sat/vbyte, users can pay more but not less
+   - changed: no replacing of sent payments (RBF)
+   - changed: hardware wallets are disabled for now (WIP)
+   - changed: SegWit is disabled until it is active on argentum
+   - changed: Lightning, submarine swaps and exchange rates are disabled
+   - changed: crash reports open as a new issue on GitHub
+ * QML GUI & Android:
+   - changed: saved payments with several recipients can only be paid on the desktop
 
+
+# Release notes of Electrum
 The notes below are those of Electrum. Not everything in them applies to argentarium: for example, it has no Lightning,
 no submarine swaps, no exchange rates, and no support for hardware wallets yet.
 

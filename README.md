@@ -95,7 +95,7 @@ Hardware wallets are not supported yet, but support is coming soon.
 
 ### Running from tar.gz
 
-There is no official package (tar.gz) yet. Once you have downloaded one, you can run
+If you downloaded the official package (tar.gz), you can run
 argentarium from its root directory without installing it on your
 system; all the pure python dependencies are included in the 'packages'
 directory. To run argentarium from its root directory, just do:
